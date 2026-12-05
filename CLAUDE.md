@@ -38,3 +38,15 @@ and includes undoing the assistant's own mistakes.
 - Keep `.nojekyll` at the repository root.
 - Raw command output belongs in `demos/output/` with a `.cmd` file beside it. Pages quote
   those files, never a session transcript.
+
+## Page style
+
+Every page uses mystman.com's Bauhaus style through the shared `css/chapter.css` and `js/mode.js`: dark by default, with a light mode, in Jost and JetBrains Mono. No page carries an inline `<style>`. A new page copies from an existing chapter its `<head>`, the `.topbar` mode button right after `<div class="wrap">` and the `js/mode.js` line before `</body>`, with the `../` prefix matching its depth. A class the stylesheet lacks goes into `css/chapter.css`, not into the page.
+
+`css/chapter.css` copies the palettes of mystman.github.io's `css/post.css` (dark) and `css/styles/bauhaus.css` (light) by value. When the site's palette changes, update the two token blocks at the top of `css/chapter.css` to match.
+
+Never name a colour in prose, a caption or a figure label: light and dark mode give each role a different colour, so a colour word is wrong in one of them. Name the element by its label, shape or position ("the re-entry arc", "the ms row"). The topic READMEs state the colour mapping for both modes.
+
+Headings render in lowercase. An acronym in an `<h1>` or `<h2>` goes in `<span class="keep-case">`, so "One POST, One Tar" keeps its POST.
+
+Check a changed page rendered in both modes, at desktop width and at phone width (390 px).
