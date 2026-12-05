@@ -1,0 +1,111 @@
+Stage 0, task 0.C — the envtest /metrics question.
+
+envtest 1.37.0-darwin-arm64 (setup-envtest v0.25.1), controller-runtime v0.25.0,
+macOS 27.0 / Apple M2 Pro. Re-run 2026-09-20; first run 2026-09-19, same result.
+
+The question: does envtest's API server expose /metrics with the
+apiserver_cache_list_* counters to the test client? It decides whether chapter 03
+runs entirely on the laptop.
+
+== variant A: default envtest ==
+apiserver version: v1.37.0
+metrics scrape OK, bytes: 2300071
+--- lines matching apiserver_cache_list ---
+--- count: 0 ---
+family apiserver_watch_cache_         lines: 2002
+family apiserver_request_total        lines: 44
+family apiserver_response_sizes       lines: 200
+family apiserver_storage_objects      lines: 0
+family apiserver_selfrequest_total    lines: 34
+family apiserver_cache_               lines: 0
+raw metrics written to /tmp/envtest-metrics-raw.txt
+
+/metrics is reachable with no extra configuration: 2.3 MB over 278 families,
+through the rest.Config envtest.Environment.Start() returns. There is no
+authorization wrinkle. But apiserver_cache_list_* is not in it.
+
+== what IS in it: the replacement family ==
+# HELP apiserver_storage_list_total [ALPHA] Number of LIST requests served from storage
+# TYPE apiserver_storage_list_total counter
+apiserver_storage_list_total{group="",index="",resource="apiServerIPInfo",storage="etcd"} 1
+apiserver_storage_list_total{group="",index="",resource="configmaps",storage="watchcache"} 3
+apiserver_storage_list_total{group="",index="",resource="pods",storage="watchcache"} 3
+apiserver_storage_list_total{group="",index="",resource="secrets",storage="watchcache"} 1
+apiserver_storage_list_total{group="",index="",resource="services",storage="watchcache"} 1
+apiserver_storage_list_total{group="rbac.authorization.k8s.io",index="",resource="clusterrolebindings",storage="watchcache"} 1
+apiserver_storage_list_total{group="rbac.authorization.k8s.io",index="",resource="clusterroles",storage="watchcache"} 1
+
+Labels are {group, resource, storage, index}; storage is etcd or watchcache.
+configmaps=3 and pods=3 are the probe's three RV=0 LISTs of each.
+apiServerIPInfo went to etcd, which is the contrast case.
+
+== variant B: the same probe, --show-hidden-metrics-for-version=1.36 ==
+
+This is what distinguishes hidden from removed. If the counters come back, they
+still exist and are simply not served.
+
+# HELP apiserver_cache_list_fetched_objects_total [ALPHA] (Deprecated since 1.37.0) Number of objects read from watch cache in the course of serving a LIST request
+# TYPE apiserver_cache_list_fetched_objects_total counter
+apiserver_cache_list_fetched_objects_total{group="",index="",resource="configmaps"} 6
+apiserver_cache_list_fetched_objects_total{group="",index="",resource="pods"} 0
+apiserver_cache_list_fetched_objects_total{group="",index="",resource="services"} 0
+apiserver_cache_list_fetched_objects_total{group="rbac.authorization.k8s.io",index="",resource="clusterrolebindings"} 0
+apiserver_cache_list_fetched_objects_total{group="rbac.authorization.k8s.io",index="",resource="clusterroles"} 0
+# HELP apiserver_cache_list_returned_objects_total [ALPHA] (Deprecated since 1.37.0) Number of objects returned for a LIST request from watch cache
+# TYPE apiserver_cache_list_returned_objects_total counter
+apiserver_cache_list_returned_objects_total{group="",resource="configmaps"} 6
+apiserver_cache_list_returned_objects_total{group="",resource="pods"} 0
+apiserver_cache_list_returned_objects_total{group="",resource="services"} 0
+apiserver_cache_list_returned_objects_total{group="rbac.authorization.k8s.io",resource="clusterrolebindings"} 0
+apiserver_cache_list_returned_objects_total{group="rbac.authorization.k8s.io",resource="clusterroles"} 0
+# HELP apiserver_cache_list_total [ALPHA] (Deprecated since 1.37.0) Number of LIST requests served from watch cache
+# TYPE apiserver_cache_list_total counter
+apiserver_cache_list_total{group="",index="",resource="configmaps"} 3
+apiserver_cache_list_total{group="",index="",resource="pods"} 3
+apiserver_cache_list_total{group="",index="",resource="services"} 1
+apiserver_cache_list_total{group="rbac.authorization.k8s.io",index="",resource="clusterrolebindings"} 1
+apiserver_cache_list_total{group="rbac.authorization.k8s.io",index="",resource="clusterroles"} 1
+# HELP apiserver_storage_list_total [ALPHA] Number of LIST requests served from storage
+# TYPE apiserver_storage_list_total counter
+apiserver_storage_list_total{group="",index="",resource="apiServerIPInfo",storage="etcd"} 1
+apiserver_storage_list_total{group="",index="",resource="configmaps",storage="watchcache"} 3
+apiserver_storage_list_total{group="",index="",resource="pods",storage="watchcache"} 3
+apiserver_storage_list_total{group="",index="",resource="services",storage="watchcache"} 1
+apiserver_storage_list_total{group="rbac.authorization.k8s.io",index="",resource="clusterrolebindings",storage="watchcache"} 1
+apiserver_storage_list_total{group="rbac.authorization.k8s.io",index="",resource="clusterroles",storage="watchcache"} 1
+
+They come back, with "(Deprecated since 1.37.0)" prefixed to every # HELP line,
+carrying the values the old family would have carried. Hidden, not removed.
+
+== why they are hidden ==
+
+k8s.io/apiserver@v0.37.0 pkg/storage/cacher/metrics/metrics.go
+   :79,:89,:99    the three cache_list_* counter names
+   :81,:91,:101   StabilityLevel: compbasemetrics.ALPHA
+   :82,:92,:102   DeprecatedVersion: "1.37.0"
+
+k8s.io/component-base@v0.37.0 metrics/registry.go
+   :74   deprecationPeriodMinorVersions(stabilityLevel) returns 0 for ALPHA
+   :48   hiddenMinor := deprecatedVersion.Minor + deprecationPeriodMinorVersions(...)
+         => 37 + 0 = 37
+   :57   case hiddenMinor < currentVersion.Minor:  -- not taken, 37 == 37
+   :59   case hiddenMinor > currentVersion.Minor:  -- not taken
+         falls through to the default, which returns true
+
+An ALPHA metric is hidden in the same minor release it is deprecated in. There
+is no grace window. A BETA or STABLE metric would have had one.
+
+k8s.io/apiserver@v0.37.0 pkg/storage/metrics/metrics.go
+   :35   apiserver_storage_list_total
+   :43   apiserver_storage_list_fetched_objects_total
+   :51   apiserver_storage_list_evaluated_objects_total
+   :59   apiserver_storage_list_returned_objects_total
+
+== what this decides ==
+
+Chapter 03 runs on envtest, on the laptop. The measurement it needs is served;
+only the metric name changed, and the change is a property of Kubernetes 1.37,
+not of envtest, so moving to kind would buy nothing.
+
+Chapter 03 must LIST with resourceVersion="0", or the request goes to etcd and
+every watchcache counter stays flat -- which looks exactly like a missing metric.

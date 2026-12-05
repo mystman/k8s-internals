@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Missing Verb</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: The Missing Verb -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 03 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>The Missing Verb</h1>
+  <p class="thesis">The word <em>restore</em> appears <strong>zero times</strong> in the kubelet&rsquo;s HTTP server, not in 1.36, not on master. There is no endpoint, no verb, nothing to call. The way back is a procedure you assemble yourself: wrap the archive in an OCI image and start a pod from it. It does work (a restored container here picked its counter up at <strong>1182</strong> having been checkpointed at <strong>1158</strong>), but it took a CRI-O configuration change to get there, and the archive costs about <strong>1&times; the container&rsquo;s resident memory</strong>.</p>
+  <p class="provenance">measured on Kubernetes v1.36.4 · CRI-O 1.36.5 · CRIU 4.2.1 · runc 1.5.1<br>Ubuntu 24.04.5 aarch64, kernel 6.8.0-139-generic, 4 vCPU / 6 GiB<br>mode A: both directions executed; source checked at release-1.36 <em>and</em> master</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;There is no verb</a>
+    <a href="#s2">02 &nbsp;What master adds</a>
+    <a href="#s3">03 &nbsp;The procedure</a>
+    <a href="#s4">04 &nbsp;The blocker</a>
+    <a href="#s5">05 &nbsp;It resumed</a>
+    <a href="#s6">06 &nbsp;Size and time</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>There is no restore verb</h2>
+<p>The simplest possible check, and the most conclusive one.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/kubernetes@master · pkg/kubelet/server/server.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>$ grep -in "restore" pkg/kubelet/server/server.go
+<b>(no matches)</b>
+
+$ grep -n "checkpoint" pkg/kubelet/server/server.go
+117:	checkpointPath      = "/checkpoint/"
+692:	// Only enable checkpoint API if the feature is enabled
+1278:func (s *Server) checkpoint(request *restful.Request, response *restful.Response) {</pre>
+</div>
+
+<p>One direction is an endpoint. The other is not represented in the kubelet&rsquo;s HTTP surface at all. This follows from the feature&rsquo;s stated purpose. KEP-2008 is titled <em>Forensic</em> Container Checkpointing; the goal was to obtain a copy for analysis, not to resume execution.</p>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>What master adds, and what it does not</h2>
+<p>The CRI is moving. It is worth being precise about what exists where, because it is easy to read a proto file on <code>main</code> and describe a capability no released cluster has.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-api: release-1.36 (under test) versus master</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>                        release-1.36   master
+CheckpointContainer          <b>1</b>           1
+CheckpointPod                <i>0</i>           <b>1</b>
+RestorePod                   <i>0</i>           <b>1</b></pre>
+  <div class="cmd">grep -c "rpc RestorePod(" api.proto   # on each branch</div>
+</div>
+
+<p>So a <code>RestorePod</code> RPC is arriving: pod-level checkpoint/restore work, with its own proto comment describing a freeze-all / resume-all contract and requiring restored containers to be &ldquo;in the CREATED state and must not have executed the restored process&rdquo;. Two cautions:</p>
+<ul>
+<li>It is on <strong>master</strong>, not in the release tested here.</li>
+<li>It is a <strong>CRI</strong> RPC: an interface between kubelet and runtime. It is not a kubelet HTTP endpoint, and the kubelet server still contains no <code>restore</code>.</li>
+</ul>
+
+<div class="finding">
+  <span class="lab">Finding: state the version with the claim</span>
+  <p>&ldquo;Kubernetes can restore containers&rdquo; is false on 1.36 as an API statement and misleading even on master. What is true: <em>CRI-O can restore a container</em>, and you reach that capability by constructing an image, not by calling Kubernetes.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The procedure that stands in for the verb</h2>
+<p>Three steps, all userland. The archive is wrapped in a scratch image carrying one annotation, and a pod references that image like any other.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 250" role="img" aria-label="The restore procedure: the checkpoint tar is added to a scratch OCI image annotated with the container name, committed to local storage, and referenced by an ordinary pod spec which CRI-O recognises and restores">
+  <defs><marker id="c3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="c3t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--runtime)"/></marker></defs>
+
+  <rect x="16" y="74" width="158" height="58" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="2"/>
+  <text x="95" y="98" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">checkpoint tar</text>
+  <text x="95" y="116" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">on the node, 0600</text>
+
+  <line x1="178" y1="103" x2="216" y2="103" stroke="currentColor" stroke-width="1.5" marker-end="url(#c3)"/>
+  <rect x="220" y="64" width="186" height="78" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="313" y="86" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">1. wrap in an image</text>
+  <text x="232" y="106" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">buildah from scratch</text>
+  <text x="232" y="122" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">buildah add &lt;tar&gt; /</text>
+  <text x="232" y="136" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">commit to local storage</text>
+
+  <line x1="410" y1="103" x2="448" y2="103" stroke="currentColor" stroke-width="1.5" marker-end="url(#c3)"/>
+  <rect x="452" y="64" width="196" height="78" rx="5" fill="var(--declared-soft)" stroke="var(--declared)" stroke-width="1.5"/>
+  <text x="550" y="86" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">2. one annotation</text>
+  <text x="462" y="108" font-size="9.5" font-family="var(--mono)" fill="var(--declared)">io.kubernetes.cri-o.</text>
+  <text x="462" y="122" font-size="9.5" font-family="var(--mono)" fill="var(--declared)">annotations.checkpoint.name</text>
+  <text x="462" y="136" font-size="9.5" font-family="var(--mono)" fill="var(--ink-3)">= the container name</text>
+
+  <line x1="652" y1="103" x2="690" y2="103" stroke="var(--runtime)" stroke-width="2" marker-end="url(#c3t)"/>
+  <rect x="694" y="64" width="170" height="78" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="779" y="86" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">3. an ordinary pod</text>
+  <text x="779" y="108" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">image: that image</text>
+  <text x="779" y="124" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">CRI-O recognises it</text>
+  <text x="779" y="138" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">and restores</text>
+
+  <rect x="16" y="172" width="848" height="56" rx="5" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+  <text x="30" y="194" font-size="11" font-family="var(--mono)" fill="var(--ink)">nothing in this row is a Kubernetes feature. The pod spec is ordinary; the intelligence is entirely in CRI-O,</text>
+  <text x="30" y="212" font-size="11" font-family="var(--mono)" fill="var(--ink)">which inspects the image, finds the checkpoint annotation, and takes the restore path instead of the normal start path.</text>
+</svg>
+</div>
+<figcaption><b>The pod spec is the same shape as any other.</b> Which is the point, and the risk: nothing in the manifest tells a reader that this pod resumes a process. The only marker is an annotation inside the image.</figcaption>
+</figure>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The blocker nobody mentions</h2>
+<p>With the image built correctly, the restored pod would not start:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubectl describe pod restored</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>Status: <i>CreateContainerError</i>
+
+Warning  Failed  kubelet  Error: <b>namespaced signature policy /etc/crio/policy.json defined
+for pods in namespace default; signature validation is not supported for container restore</b></pre>
+</div>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-o@main · server/container_restore.go:91</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// WARNING: This hard-codes an assumption that SignaturePolicyPath set specifically for the
+// namespace is never less restrictive than the default system-wide policy, i.e. that if an
+// image is successfully pulled, it always conforms to the system-wide policy.
+if systemCtx.SignaturePolicyPath != "" {
+	return "", fmt.Errorf(
+		<b>"namespaced signature policy %s defined for pods in namespace %s; signature validation is not supported for container restore"</b>, ...)</pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>CRI-O refuses to restore whenever a signature policy path resolves for the pod&rsquo;s namespace, and the CRI-O static bundle installs one at <code>/etc/crio/policy.json</code> by default. So a stock install can take checkpoints but cannot restore them until that is cleared. Setting <code>signature_policy = ""</code> made the restore succeed.</p>
+  <p>Note what that trade is: restoring a checkpoint image <strong>bypasses image signature verification</strong>, by design, because the archive is not a signed artifact. In a cluster that enforces image signing, this path is a hole worth knowing about before you open it.</p>
+</div>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>It really does resume</h2>
+<p>The test that settles whether this is a restore or a restart: a container incrementing a counter, checkpointed mid-count.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>busybox container writing an incrementing counter, checkpointed then restored into a new pod</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>counter value before checkpoint : <b>1158</b>
+archive                         : checkpoint-counter_default-app-2026-09-13T17:57:46Z.tar
+
+restored pod status             : Running
+counter value in restored pod   : <b>1182</b>      <i>(~24 s later &#8212; it continued)</i></pre>
+</div>
+
+<p>A restarted container would have begun at zero. The counter carried on from where it was, which means the process&rsquo;s memory came back. Chapter 04 pushes this much harder (child processes, descriptors, sockets) and finds where it stops.</p>
+
+<div class="note">
+  <span class="lab">A false reading worth repeating</span>
+  <p>An early version of this test concluded &ldquo;the process restarted&rdquo; because the restored container&rsquo;s log began with the original boot banner. It does: <strong>CRI-O restores the container log along with the process</strong>, so the archive&rsquo;s log is replayed before execution continues. The reliable signal is that there is exactly <em>one</em> boot banner and the counter never resets.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>What it costs</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/scripts/size-vs-rss.sh: allocating and touching anonymous memory</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>   alloc       rss_kB      archive_B    ratio         ms
+      0M         2908         956416      <b>.32</b>         <b>97</b>
+     16M        19528       17915904      .89        119
+     64M        68776       68353536      .97        180
+    256M       265552      269883392      <b>.99</b>        <b>554</b></pre>
+</div>
+
+<figure><div class="fig-box"><svg viewBox="0 0 880 300" role="img" aria-label="Archive size as a fraction of resident memory rises from 0.32 times at no allocation to 0.99 times at 256 MiB, while checkpoint time rises from 97 to 554 milliseconds">
+<line x1="110" y1="202.4" x2="700" y2="202.4" stroke="var(--rule)" stroke-width="1"/><text x="100" y="206.4" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">0.25&#215;</text><line x1="110" y1="154.8" x2="700" y2="154.8" stroke="var(--rule)" stroke-width="1"/><text x="100" y="158.8" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">0.50&#215;</text><line x1="110" y1="107.1" x2="700" y2="107.1" stroke="var(--rule)" stroke-width="1"/><text x="100" y="111.1" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">0.75&#215;</text><line x1="110" y1="59.5" x2="700" y2="59.5" stroke="var(--rule)" stroke-width="1"/><text x="100" y="63.5" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">1.00&#215;</text>
+<line x1="110" y1="250" x2="700" y2="250" stroke="var(--ink-3)" stroke-width="1"/>
+<polyline points="110.0,189.0 306.7,80.5 503.3,65.2 700.0,61.4" fill="none" stroke="var(--runtime)" stroke-width="2.5"/>
+<circle cx="110.0" cy="189.0" r="5" fill="var(--runtime)" stroke="var(--panel)" stroke-width="2"><title>alloc 0MiB: rss 2908kB, archive 956416B, ratio 0.32, 97ms</title></circle><circle cx="306.7" cy="80.5" r="5" fill="var(--runtime)" stroke="var(--panel)" stroke-width="2"><title>alloc 16MiB: rss 19528kB, archive 17915904B, ratio 0.89, 119ms</title></circle><circle cx="503.3" cy="65.2" r="5" fill="var(--runtime)" stroke="var(--panel)" stroke-width="2"><title>alloc 64MiB: rss 68776kB, archive 68353536B, ratio 0.97, 180ms</title></circle><circle cx="700.0" cy="61.4" r="5" fill="var(--runtime)" stroke="var(--panel)" stroke-width="2"><title>alloc 256MiB: rss 265552kB, archive 269883392B, ratio 0.99, 554ms</title></circle><text x="110.0" y="175.0" font-size="11" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)">0.32&#215;</text><text x="306.7" y="66.5" font-size="11" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)">0.89&#215;</text><text x="503.3" y="51.2" font-size="11" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)">0.97&#215;</text><text x="700.0" y="47.4" font-size="11" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)">0.99&#215;</text><text x="110.0" y="272" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">0 MiB</text><text x="306.7" y="272" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">16 MiB</text><text x="503.3" y="272" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">64 MiB</text><text x="700.0" y="272" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">256 MiB</text><text x="110.0" y="294" font-size="11" text-anchor="middle" fill="var(--archive)" font-family="var(--mono)">97 ms</text><text x="306.7" y="294" font-size="11" text-anchor="middle" fill="var(--archive)" font-family="var(--mono)">119 ms</text><text x="503.3" y="294" font-size="11" text-anchor="middle" fill="var(--archive)" font-family="var(--mono)">180 ms</text><text x="700.0" y="294" font-size="11" text-anchor="middle" fill="var(--archive)" font-family="var(--mono)">554 ms</text>
+<text x="100" y="32" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">archive / RSS</text>
+<text x="110" y="316" font-size="10.5" fill="var(--ink-3)" font-family="var(--mono)">anonymous memory allocated and touched by the container (ordinal spacing)</text>
+<text x="110" y="334" font-size="10.5" fill="var(--archive)" font-family="var(--mono)">ms row: wall-clock time of the checkpoint call</text>
+<rect x="720" y="60" width="150" height="104" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+<text x="795" y="82" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)" font-weight="600">converges on 1.0&#215;</text>
+<text x="732" y="104" font-size="10" font-family="var(--mono)" fill="var(--ink)">small process: much of</text>
+<text x="732" y="120" font-size="10" font-family="var(--mono)" fill="var(--ink)">RSS is shared file-backed</text>
+<text x="732" y="136" font-size="10" font-family="var(--mono)" fill="var(--ink)">pages CRIU references</text>
+<text x="732" y="152" font-size="10" font-family="var(--mono)" fill="var(--ink)">rather than copies</text>
+</svg></div><figcaption><b>The archive is the anonymous memory.</b> Each point is a measured run; hover for the raw figures. The millisecond row under the axis is the wall-clock time of the checkpoint call, which is also the length of the freeze.</figcaption></figure>
+
+<div class="finding">
+  <span class="lab">Finding: budget for 1&times; RSS</span>
+  <p>For a memory-heavy container the archive is <strong>essentially the size of its resident memory</strong>. The 0.32&times; at the small end reflects that most of a tiny process&rsquo;s RSS is shared, file-backed pages (the binary and libraries) which CRIU references rather than copies. Anonymous memory is copied in full.</p>
+  <p>Time scales with it too: roughly <strong>2&nbsp;ms per 10&nbsp;MiB</strong> of anonymous memory on this hardware, on top of a ~90&nbsp;ms floor. A container with 8&nbsp;GiB resident should be expected to produce an 8&nbsp;GiB file and to be frozen for the duration. Plan node disk accordingly, because the archive lands on the node.</p>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<div class="links">
+  <a class="res" href="https://kubernetes.io/blog/2023/03/10/forensic-container-analysis/"><span class="t"><span class="badge b-src">article</span>Forensic container analysis</span><span class="m">kubernetes.io · 2023-03-10 · what to do with an archive, including the image-wrapping recipe</span></a>
+  <a class="res" href="https://github.com/cri-o/cri-o/blob/main/server/container_restore.go"><span class="t"><span class="badge b-src">primary</span>CRI-O: container_restore.go</span><span class="m">the signature-policy refusal in §04</span></a>
+  <a class="res" href="https://github.com/checkpoint-restore/checkpointctl"><span class="t"><span class="badge b-src">tool</span>checkpointctl</span><span class="m">inspects checkpoint archives without extracting them by hand</span></a>
+  <a class="res" href="https://github.com/kubernetes/kubernetes/blob/master/staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto"><span class="t"><span class="badge b-src">primary</span>cri-api: api.proto on master</span><span class="m">where CheckpointPod and RestorePod are appearing (§02)</span></a>
+  <a class="res" href="https://criu.org/Checkpoint/Restore"><span class="t"><span class="badge b-src">primary</span>CRIU: Checkpoint/Restore</span><span class="m">what resumption means at the process level</span></a>
+  <a class="res" href="https://buildah.io/"><span class="t"><span class="badge b-src">tool</span>buildah</span><span class="m">used for step 1 of §03</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> no <code>restore</code> in the kubelet server; the 1.36-versus-master RPC difference; the signature-policy refusal and its source line; that the counter continues rather than resets; that the ratio approaches 1.0&times; as anonymous memory grows.</li>
+<li><strong>Run-specific:</strong> 1158 and 1182; every millisecond figure; the exact byte counts. Timings are from a QEMU guest on Apple silicon and will differ substantially on server hardware.</li>
+</ul>
+<h3>A failure worth recording</h3>
+<p>A workload image built <code>FROM scratch</code> <strong>failed to restore</strong> on this stack, with CRIU reporting <code>mnt: No mapping for 1445:(null) mountpoint</code> and the container then starting fresh. The same experiment on a busybox-based image restored correctly. The restore path appears sensitive to the shape of the container&rsquo;s root filesystem. That was not root-caused here: it is reported as observed, and it is why every measurement in this chapter uses a conventional base image.</p>
+<h3>Not verified</h3>
+<ul>
+<li><strong>Restore onto a different node.</strong> Everything here is single-node. Cross-node restore requires moving the archive and having a compatible kernel and runtime at the far end; not tested.</li>
+<li><strong>CheckpointPod / RestorePod.</strong> Not in 1.36; nothing about them was executed.</li>
+<li><strong>Restore with volumes.</strong> The subject had no PersistentVolume. Interaction between a restored process and reattached storage was not examined.</li>
+<li><strong>Signature enforcement.</strong> It was switched off to proceed; no test was made of restoring under a policy that permits the image.</li>
+</ul>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">Does Kubernetes support restoring a checkpointed container?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Not as an API: the word <code>restore</code> does not appear in the kubelet HTTP server on any version checked</li>
+    <li>The path back is userland: wrap the archive in an OCI image, run a pod from it</li>
+    <li>CRI-O does the restoring; Kubernetes just starts a pod</li>
+    <li>A <code>RestorePod</code> CRI RPC is appearing on master, but that is runtime-facing and not in 1.36</li>
+    <li class="honest">The honest half: it genuinely works. The process resumes mid-execution. The absence is of a <em>verb</em></li>
+  </ul>
+  <p class="ref">check against §01, §02 and §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">How much disk and how much pause should you budget for checkpointing a 4 GiB service?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Roughly 1&times; resident memory: the ratio measured 0.99 at 256 MiB and is still climbing</li>
+    <li>The archive lands on the node, so it is node disk, not cluster storage</li>
+    <li>Pause scales with memory: ~2 ms per 10 MiB here, plus a ~90 ms floor</li>
+    <li class="honest">The honest half: the ratio is low for small processes because shared file-backed pages are referenced, not copied, so you cannot extrapolate down from a big number or up from a small one</li>
+  </ul>
+  <p class="ref">check against §06</p>
+</div>
+
+<div class="drill">
+  <p class="q">Your restore fails with <code>CreateContainerError</code> mentioning signature policy. What is happening, and what are you accepting by fixing it?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>CRI-O refuses restore when a namespaced signature policy path resolves</li>
+    <li>The static bundle installs one by default, so a stock node hits this</li>
+    <li>Clearing it lets the restore proceed</li>
+    <li class="honest">The honest half: you are accepting that checkpoint images bypass signature verification. In a cluster that enforces signing, this is a real gap: the archive is not a signed artifact and cannot be made into one this way</li>
+  </ul>
+  <p class="ref">check against §04</p>
+</div>
+
+<div class="drill">
+  <p class="q">A restored pod&rsquo;s log starts with the application&rsquo;s boot banner. Did the restore fail?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Not necessarily: CRI-O restores the container log too, so the pre-checkpoint log is replayed</li>
+    <li>The signal is whether there is one boot banner or two, and whether counters reset</li>
+    <li>Measured: one banner, counter continuing 1158 to 1182</li>
+    <li class="honest">The honest half: this genuinely produced a wrong conclusion during this work. If you are testing restore, instrument something monotonic in memory</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 03 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  Reproduce: <code>demos/scripts/size-vs-rss.sh</code> and <code>demos/scripts/restore-once.sh</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

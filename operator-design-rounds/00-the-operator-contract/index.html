@@ -1,0 +1,810 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Operator Contract</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: The Operator Contract -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">Operator Design Rounds &nbsp;·&nbsp; Chapter 00 &nbsp;·&nbsp; <b>start here</b></p>
+  <h1>The Operator Contract</h1>
+  <p class="thesis">An interviewer who says "design an operator" has asked for one specific thing, and it fits in four words: <em>level-triggered convergence on a declared spec, with the observed result published in status</em>. Every chapter after this one is a consequence of one of those four. This page defines the vocabulary, states the contract, and says how the set is meant to be read: no code, no measurements of its own.</p>
+  <p class="provenance"><b>orientation chapter</b>: this page measures nothing<br>every number it will eventually carry comes from chapters 01 to 08, which show their workings<br>vocabulary and mechanisms as of Kubernetes <b>v1.37.0</b> &middot; controller-runtime <b>v0.25.0</b> &middot; kubebuilder <b>v4.16.0</b><br>source locators re-opened in that toolchain on <b>2026-09-20</b> &middot; see <a href="https://github.com/mystman/k8s-internals/blob/main/operator-design-rounds/research-note.md">research-note.md</a></p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The four words</a>
+    <a href="#s2">02 &nbsp;Level-triggered</a>
+    <a href="#s3">03 &nbsp;Convergence</a>
+    <a href="#s4">04 &nbsp;A declared spec</a>
+    <a href="#s5">05 &nbsp;Published in status</a>
+    <a href="#s6">06 &nbsp;The system we design</a>
+    <a href="#s7">07 &nbsp;Every term, once</a>
+    <a href="#s8">08 &nbsp;How to read this set</a>
+    <a href="#s9">09 &nbsp;Headline findings</a>
+    <a href="#s10">10 &nbsp;The round, spoken</a>
+    <a href="#close">&nbsp;&nbsp;&nbsp;&nbsp;Closing note</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>What the question is actually asking</h2>
+<p class="lede">"Design an operator" sounds like an invitation to describe an architecture. It is closer to a request for a contract: a statement of what your controller promises the cluster, and what the cluster promises it back.</p>
+
+<p>The contract has a canonical form, and most of it is written down. The API conventions state the level-based half outright and put a MUST behind the status half. Written out in full:</p>
+
+<div class="finding">
+<span class="lab">The contract</span>
+<p><strong>Level-triggered convergence on a declared spec, with the observed result published in status.</strong></p>
+<p>Four load-bearing phrases. A design answer that never reaches one of them has a hole in it, and an interviewer who is listening properly will find the hole by asking what happens when something is missed, retried, restarted, or rejected.</p>
+</div>
+
+<p>Each phrase is a whole area of design, with its own failure modes and its own measurable cost. This set gives each of them a chapter, and sometimes two. The figure below is the map, and it is the only place on this page where the whole set appears at once.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 400" role="img" aria-label="The four phrases of the operator contract, each pointing forward to the chapters that measure it: level-triggered to chapters 02 and 07, convergence to chapters 03, 04 and 07, declared spec to chapters 01, 05 and 06, and published status to chapter 02">
+  <defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <text x="26" y="30" font-size="11" font-family="var(--mono)" fill="var(--ink-3)" letter-spacing="1.6">THE CONTRACT</text>
+
+  <rect x="24" y="44" width="196" height="70" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="40" y="70" font-size="14" font-family="var(--mono)" fill="var(--level)" font-weight="600">level-triggered</text>
+  <text x="40" y="92" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">react to state,</text>
+  <text x="40" y="106" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">not to the event</text>
+
+  <rect x="236" y="44" width="196" height="70" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="252" y="70" font-size="14" font-family="var(--mono)" fill="var(--level)" font-weight="600">convergence</text>
+  <text x="252" y="92" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">one function, called</text>
+  <text x="252" y="106" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">again until it agrees</text>
+
+  <rect x="448" y="44" width="196" height="70" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="464" y="70" font-size="14" font-family="var(--mono)" fill="var(--key)" font-weight="600">a declared spec</text>
+  <text x="464" y="92" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">an object the server</text>
+  <text x="464" y="106" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">validates and stores</text>
+
+  <rect x="660" y="44" width="216" height="70" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="676" y="70" font-size="14" font-family="var(--mono)" fill="var(--key)" font-weight="600">published in status</text>
+  <text x="676" y="92" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">what was observed,</text>
+  <text x="676" y="106" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">written back separately</text>
+
+  <line x1="122" y1="120" x2="122" y2="182" stroke="var(--struct)" stroke-width="1.5" marker-end="url(#a1)"/>
+  <line x1="334" y1="120" x2="334" y2="182" stroke="var(--struct)" stroke-width="1.5" marker-end="url(#a1)"/>
+  <line x1="546" y1="120" x2="546" y2="182" stroke="var(--struct)" stroke-width="1.5" marker-end="url(#a1)"/>
+  <line x1="768" y1="120" x2="768" y2="182" stroke="var(--struct)" stroke-width="1.5" marker-end="url(#a1)"/>
+  <text x="130" y="152" font-size="10" font-family="var(--mono)" fill="var(--struct)">measured by</text>
+  <text x="342" y="152" font-size="10" font-family="var(--mono)" fill="var(--struct)">measured by</text>
+  <text x="554" y="152" font-size="10" font-family="var(--mono)" fill="var(--struct)">measured by</text>
+  <text x="776" y="152" font-size="10" font-family="var(--mono)" fill="var(--struct)">measured by</text>
+
+  <rect x="24" y="188" width="196" height="96" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="40" y="212" font-size="12" font-family="var(--mono)" fill="var(--ink)">02 &middot; the loop you</text>
+  <text x="40" y="228" font-size="12" font-family="var(--mono)" fill="var(--ink)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;cannot see</text>
+  <text x="40" y="254" font-size="12" font-family="var(--mono)" fill="var(--ink)">07 &middot; failover and</text>
+  <text x="40" y="270" font-size="12" font-family="var(--mono)" fill="var(--ink)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the queue</text>
+
+  <rect x="236" y="188" width="196" height="96" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="252" y="212" font-size="12" font-family="var(--mono)" fill="var(--ink)">03 &middot; the cache is</text>
+  <text x="252" y="228" font-size="12" font-family="var(--mono)" fill="var(--ink)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the design</text>
+  <text x="252" y="254" font-size="12" font-family="var(--mono)" fill="var(--ink)">04 &middot; the delete</text>
+  <text x="252" y="270" font-size="12" font-family="var(--mono)" fill="var(--ink)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;that isn't</text>
+
+  <rect x="448" y="188" width="196" height="96" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="464" y="212" font-size="12" font-family="var(--mono)" fill="var(--ink)">01 &middot; the API first</text>
+  <text x="464" y="238" font-size="12" font-family="var(--mono)" fill="var(--ink)">05 &middot; the admission</text>
+  <text x="464" y="254" font-size="12" font-family="var(--mono)" fill="var(--ink)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;budget</text>
+  <text x="464" y="274" font-size="12" font-family="var(--mono)" fill="var(--ink)">06 &middot; two versions</text>
+
+  <rect x="660" y="188" width="216" height="96" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="676" y="212" font-size="12" font-family="var(--mono)" fill="var(--ink)">02 &middot; spec, status,</text>
+  <text x="676" y="228" font-size="12" font-family="var(--mono)" fill="var(--ink)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;and generation</text>
+  <text x="676" y="256" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">08 &middot; and what the</text>
+  <text x="676" y="272" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;tests miss</text>
+
+  <rect x="24" y="312" width="852" height="66" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="44" y="337" font-size="12" font-family="var(--mono)" fill="var(--edge)" font-weight="600">WHAT THE CONTRACT DOES NOT PROMISE</text>
+  <text x="44" y="360" font-size="12" font-family="var(--mono)" fill="var(--ink-2)">that you will see every change &middot; that reconcile runs once &middot; that a delete deletes &middot; that your tests exercise any of this</text>
+</svg>
+</div>
+<figcaption>Read left to right for the contract, then downwards for where each phrase gets measured. The dashed band is the other half of this page's job: four things the contract is routinely assumed to promise and does not. <b>Chapter 04 is the sharpest of them</b>: a deletion in Kubernetes is a request, and whether it completes is a property of your controller.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02 &nbsp;·&nbsp; word one</p>
+<h2>Level-triggered</h2>
+<p>A level-triggered system reacts to the state it can currently see. An edge-triggered one reacts to the transition that was announced. The distinction decides what a missed message costs you, and the API conventions state it flatly, as a property of the system:</p>
+
+<div class="ev">
+<div class="ev-head"><span>kubernetes/community &nbsp;·&nbsp; api-conventions.md:312</span><span class="rung rung-3">rung 3 &nbsp;official docs</span></div>
+<pre>the system's behavior is <b>level-based</b> rather than <b>edge-based</b>.</pre>
+<div class="cmd">curl -s https://raw.githubusercontent.com/kubernetes/community/master/contributors/devel/sig-architecture/api-conventions.md | sed -n '310,314p'   # retrieved 2026-09-20</div>
+</div>
+
+<p>The practical consequence is narrow and worth being precise about. It is not that events do not matter: the watch is what wakes the controller up. It is that the <strong>content</strong> of the event may be discarded without loss, because the controller is going to read the current object anyway. What arrives is a name; what gets acted on is the state that name currently resolves to.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 330" role="img" aria-label="Edge-triggered versus level-triggered handling of three rapid updates: the edge path processes three payloads and a missed event is lost forever, while the level path collapses all three into one key and reads the current object, so a missed event costs nothing">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <text x="24" y="26" font-size="11" font-family="var(--mono)" fill="var(--edge)" letter-spacing="1.4" font-weight="600">EDGE: ACT ON THE PAYLOAD</text>
+
+  <rect x="24" y="40" width="92" height="40" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="70" y="65" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">upd v1</text>
+  <rect x="128" y="40" width="92" height="40" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="174" y="65" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">upd v2</text>
+  <rect x="232" y="40" width="92" height="40" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="278" y="59" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">upd v3</text>
+  <text x="278" y="74" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">DROPPED</text>
+
+  <line x1="336" y1="60" x2="396" y2="60" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+  <rect x="404" y="38" width="150" height="44" rx="5" fill="var(--panel)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="479" y="65" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">handler(payload)</text>
+
+  <line x1="562" y1="60" x2="622" y2="60" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+  <rect x="630" y="34" width="246" height="52" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="753" y="56" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">world is at v2, forever</text>
+  <text x="753" y="74" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">v3 is unrecoverable</text>
+
+  <line x1="24" y1="110" x2="876" y2="110" stroke="var(--rule)" stroke-width="1"/>
+
+  <text x="24" y="140" font-size="11" font-family="var(--mono)" fill="var(--level)" letter-spacing="1.4" font-weight="600">LEVEL: ACT ON THE CURRENT OBJECT</text>
+
+  <rect x="24" y="154" width="92" height="40" rx="4" fill="var(--panel-2)" stroke="var(--ink-3)" stroke-width="1.2"/>
+  <text x="70" y="179" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">upd v1</text>
+  <rect x="128" y="154" width="92" height="40" rx="4" fill="var(--panel-2)" stroke="var(--ink-3)" stroke-width="1.2"/>
+  <text x="174" y="179" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">upd v2</text>
+  <rect x="232" y="154" width="92" height="40" rx="4" fill="var(--panel-2)" stroke="var(--ink-3)" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="278" y="179" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">upd v3</text>
+
+  <path d="M70 198 L70 214 L278 214 L278 198" fill="none" stroke="var(--level)" stroke-width="1.5"/>
+  <line x1="174" y1="214" x2="174" y2="238" stroke="var(--level)" stroke-width="1.5" marker-end="url(#a2)"/>
+  <text x="190" y="232" font-size="10.5" font-family="var(--mono)" fill="var(--level)">de-duplicated to one key</text>
+
+  <rect x="96" y="244" width="158" height="44" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="175" y="271" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">default/my-object</text>
+
+  <line x1="262" y1="266" x2="322" y2="266" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+  <text x="270" y="258" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">reads</text>
+  <rect x="330" y="244" width="190" height="44" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="425" y="271" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">cache.Get(key)</text>
+
+  <line x1="528" y1="266" x2="588" y2="266" stroke="currentColor" stroke-width="1.5" marker-end="url(#a2)"/>
+  <rect x="596" y="240" width="280" height="52" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="736" y="262" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">world converges on v3</text>
+  <text x="736" y="280" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">the dropped event cost nothing</text>
+</svg>
+</div>
+<figcaption>Both rows receive the same three updates and lose the third. The edge path is stuck at v2 with no way back; the level path never looked at the payloads in the first place, so the loss is invisible. <b>This is why the workqueue is a set of names</b>, and why an operator that stashes data from the event object, rather than re-reading, has quietly built an edge-triggered system inside a level-triggered one.</figcaption>
+</figure>
+
+<p>Chapter 02 measures the version of this that bites in practice: which events a <code>GenerationChangedPredicate</code> silently drops, and what that does to the reconcile rate. Chapter 07 measures the ordering question: since controller-runtime v0.25, events from the initial list and from a resync are enqueued at priority <code>-100</code>, behind live changes.</p>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03 &nbsp;·&nbsp; word two</p>
+<h2>Convergence</h2>
+<p>Convergence is the promise that repeated application of one function moves the world towards the spec and then stops changing it. The function is <code>Reconcile</code>, and it receives a name (a namespace and an object name) and nothing else.</p>
+
+<p>Three properties fall out of that signature, and all three constrain the design before a line of the controller is written.</p>
+
+<p><strong>It must be idempotent.</strong> The Kubebuilder book states this first among its good practices, and states it as a requirement: reconciliation "needs to be idempotent", because the reconciler has to "correctly respond to generic or unexpected events". Calling it twice with the same spec must not produce two archives, two Deployments, or two of anything.</p>
+
+<p><strong>It cannot rely on being called once.</strong> Resync fires it on a timer. A controller restart fires it for every object. A retry fires it after a failure whose external effect may or may not have landed.</p>
+
+<p><strong>It reads from a cache, not from the API server.</strong> This is the one that turns into a scaling problem, and it is the reason chapter 03 exists.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 360" role="img" aria-label="The reconcile loop: the API server serves a watch into the controller's informer, which fills a cache and enqueues object names on a workqueue, where workers call Reconcile, which reads from the cache and writes back to the API server">
+  <defs>
+    <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <rect x="24" y="52" width="176" height="230" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="112" y="78" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">API SERVER</text>
+  <rect x="44" y="94" width="136" height="52" rx="4" fill="var(--panel)" stroke="var(--key)" stroke-width="1.2"/>
+  <text x="112" y="115" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Checkpoint</text>
+  <text x="112" y="132" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">spec &middot; status</text>
+  <rect x="44" y="158" width="136" height="40" rx="4" fill="var(--panel)" stroke="var(--key)" stroke-width="1.2"/>
+  <text x="112" y="183" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">watch cache</text>
+  <text x="112" y="224" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">every LIST costs it</text>
+  <text x="112" y="240" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">work it then discards</text>
+  <text x="112" y="262" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">measured in ch. 03</text>
+
+  <line x1="204" y1="120" x2="268" y2="120" stroke="var(--struct)" stroke-width="1.6" marker-end="url(#a3)"/>
+  <text x="212" y="112" font-size="10" font-family="var(--mono)" fill="var(--struct)">LIST + WATCH</text>
+
+  <rect x="272" y="52" width="420" height="230" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="482" y="78" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">THE CONTROLLER PROCESS</text>
+
+  <rect x="292" y="94" width="120" height="48" rx="4" fill="var(--panel)" stroke="var(--level)" stroke-width="1.4"/>
+  <text x="352" y="115" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">informer</text>
+  <text x="352" y="131" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">fills, then notifies</text>
+
+  <line x1="352" y1="146" x2="352" y2="176" stroke="currentColor" stroke-width="1.4" marker-end="url(#a3)"/>
+  <text x="360" y="166" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">stores object</text>
+
+  <rect x="292" y="180" width="120" height="70" rx="4" fill="var(--panel)" stroke="var(--level)" stroke-width="1.4"/>
+  <text x="352" y="202" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">cache</text>
+  <text x="352" y="220" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">every watched</text>
+  <text x="352" y="234" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">object, in heap</text>
+
+  <line x1="416" y1="118" x2="466" y2="118" stroke="currentColor" stroke-width="1.4" marker-end="url(#a3)"/>
+  <text x="418" y="110" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">enqueues name</text>
+
+  <rect x="470" y="94" width="126" height="48" rx="4" fill="var(--panel)" stroke="var(--level)" stroke-width="1.4"/>
+  <text x="533" y="113" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">workqueue</text>
+  <text x="533" y="130" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">de-dup &middot; priority</text>
+
+  <line x1="533" y1="146" x2="533" y2="176" stroke="currentColor" stroke-width="1.4" marker-end="url(#a3)"/>
+
+  <rect x="470" y="180" width="126" height="70" rx="4" fill="var(--panel)" stroke="var(--level)" stroke-width="1.6"/>
+  <text x="533" y="202" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reconcile(key)</text>
+  <text x="533" y="220" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1 worker by default</text>
+  <text x="533" y="236" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">idempotent</text>
+
+  <line x1="466" y1="215" x2="424" y2="215" stroke="currentColor" stroke-width="1.4" marker-end="url(#a3)"/>
+  <text x="418" y="264" font-size="10" font-family="var(--mono)" fill="var(--level)" text-anchor="middle">reads here, never from the server</text>
+
+  <rect x="612" y="94" width="66" height="156" rx="4" fill="var(--panel-2)" stroke="var(--ink-3)" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="645" y="160" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">lease</text>
+  <text x="645" y="176" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">15s</text>
+  <text x="645" y="196" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">ch. 07</text>
+
+  <path d="M596 224 L716 224 L716 128 L204 128" fill="none" stroke="var(--edge)" stroke-width="1.6" marker-end="url(#a3)"/>
+  <text x="726" y="180" font-size="10.5" font-family="var(--mono)" fill="var(--edge)">writes status</text>
+  <text x="726" y="196" font-size="10.5" font-family="var(--mono)" fill="var(--edge)">back to the</text>
+  <text x="726" y="212" font-size="10.5" font-family="var(--mono)" fill="var(--edge)">server, which</text>
+  <text x="726" y="228" font-size="10.5" font-family="var(--mono)" fill="var(--edge)">wakes the watch</text>
+  <text x="726" y="244" font-size="10.5" font-family="var(--mono)" fill="var(--edge)">again (ch. 02)</text>
+
+  <rect x="24" y="302" width="852" height="42" rx="5" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+  <text x="44" y="328" font-size="11.5" font-family="var(--mono)" fill="var(--ink-2)">defaults nobody sets: MaxConcurrentReconciles = 1 &middot; CacheSyncTimeout = 2m &middot; UsePriorityQueue = true &middot; ReconciliationTimeout = none</text>
+</svg>
+</div>
+<figcaption>Gold is the declared object, emerald is the controller's own process, rust is work the API server performs and throws away. The loop in the middle is the operator; everything expensive is at its two ends. Note the path drawn back to the server: <b>a status write is an update, and an update is a watch event</b>, so a naive reconciler can feed itself. That loop is chapter 02's subject and it is invisible from the outside.</figcaption>
+</figure>
+
+<p>The four defaults in the bar at the bottom of the figure were read in the version this set compiles against:</p>
+
+<div class="ev">
+<div class="ev-head"><span>controller-runtime v0.25.0 &nbsp;·&nbsp; pkg/controller/controller.go</span><span class="rung rung-2">rung 2 &nbsp;read the source</span></div>
+<pre>:263  if options.MaxConcurrentReconciles &lt;= 0 {
+:264      options.MaxConcurrentReconciles = <b>1</b>
+:267  if options.CacheSyncTimeout == 0 {
+:268      options.CacheSyncTimeout = <b>2 * time.Minute</b>
+:272  if ptr.Deref(options.UsePriorityQueue, <b>true</b>) {
+:133  // ReconciliationTimeout is used as the timeout passed to the context of each
+:134  // Reconcile call. <i>By default, there is no timeout.</i></pre>
+<div class="cmd">sed -n '260,285p' "$(go env GOMODCACHE)/sigs.k8s.io/controller-runtime@v0.25.0/pkg/controller/controller.go"</div>
+</div>
+
+<p>Prefer those five lines to the doc comments above them. A doc comment is a claim about the code; <code>options.MaxConcurrentReconciles = 1</code> is the code. The distinction matters more than it sounds: §2.5 of the research note records a case where the doc comments were current and the published descriptions of the same component were six minor releases behind them.</p>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04 &nbsp;·&nbsp; word three</p>
+<h2>A declared spec</h2>
+<p>The spec is an object the API server owns. You describe its shape in a <strong>CustomResourceDefinition</strong>, the server serves a new endpoint, and from then on the server validates, versions, converts and stores your type using machinery you did not write.</p>
+
+<p>Three things follow that are easy to miss when the CRD is treated as a data-shape declaration.</p>
+
+<p><strong>The schema executes.</strong> The API server costs CEL validation rules in a CRD before it will serve them, and refuses rules whose estimated cost exceeds a budget. Chapter 01 measures where the refusal starts and what the server actually says, which turns out to differ from what the documentation shows.</p>
+
+<p><strong>Admission is on the user's write path.</strong> Anything you put between authorisation and persistence (a validating webhook, a mutating webhook, a CEL policy) is latency every writer pays. Chapter 05 puts a number on each of the three.</p>
+
+<p><strong>A version is forever, in one specific sense.</strong> Once a version has been the storage version, it is recorded in <code>status.storedVersions</code> and cannot be removed until every stored object has been rewritten. Chapter 06 does the rewriting and watches the list shrink.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 330" role="img" aria-label="The write path of a custom resource: authentication, authorisation, mutating admission, schema and CEL validation, validating admission, then conversion to the storage version and persistence in etcd, with the chapters that measure each stage marked beneath">
+  <defs>
+    <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <rect x="20" y="58" width="104" height="54" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="72" y="82" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">kubectl</text>
+  <text x="72" y="99" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">apply</text>
+
+  <line x1="128" y1="85" x2="160" y2="85" stroke="currentColor" stroke-width="1.4" marker-end="url(#a4)"/>
+
+  <rect x="164" y="58" width="96" height="54" rx="5" fill="var(--panel)" stroke="var(--ink-3)" stroke-width="1.2"/>
+  <text x="212" y="82" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">authn</text>
+  <text x="212" y="99" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">authz</text>
+
+  <line x1="264" y1="85" x2="296" y2="85" stroke="currentColor" stroke-width="1.4" marker-end="url(#a4)"/>
+
+  <rect x="300" y="58" width="112" height="54" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="356" y="80" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">mutating</text>
+  <text x="356" y="96" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">admission</text>
+
+  <line x1="416" y1="85" x2="448" y2="85" stroke="currentColor" stroke-width="1.4" marker-end="url(#a4)"/>
+
+  <rect x="452" y="58" width="112" height="54" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="508" y="80" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">schema</text>
+  <text x="508" y="96" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">+ CEL cost</text>
+
+  <line x1="568" y1="85" x2="600" y2="85" stroke="currentColor" stroke-width="1.4" marker-end="url(#a4)"/>
+
+  <rect x="604" y="58" width="112" height="54" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="660" y="80" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">validating</text>
+  <text x="660" y="96" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">admission</text>
+
+  <line x1="720" y1="85" x2="752" y2="85" stroke="currentColor" stroke-width="1.4" marker-end="url(#a4)"/>
+
+  <rect x="756" y="46" width="124" height="78" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="818" y="70" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">convert to</text>
+  <text x="818" y="86" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">storage version</text>
+  <text x="818" y="106" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">&rarr; etcd</text>
+
+  <line x1="356" y1="118" x2="356" y2="150" stroke="var(--struct)" stroke-width="1.3" marker-end="url(#a4)"/>
+  <line x1="508" y1="118" x2="508" y2="150" stroke="var(--struct)" stroke-width="1.3" marker-end="url(#a4)"/>
+  <line x1="660" y1="118" x2="660" y2="150" stroke="var(--struct)" stroke-width="1.3" marker-end="url(#a4)"/>
+  <line x1="818" y1="130" x2="818" y2="150" stroke="var(--struct)" stroke-width="1.3" marker-end="url(#a4)"/>
+
+  <rect x="290" y="154" width="446" height="46" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="513" y="174" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">chapters 01 and 05: three places to put one rule</text>
+  <text x="513" y="191" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">an order of magnitude apart in latency, with opposite failure semantics</text>
+
+  <rect x="748" y="154" width="140" height="46" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="818" y="174" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">chapter 06</text>
+  <text x="818" y="191" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">storedVersions</text>
+
+  <rect x="20" y="228" width="860" height="82" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="40" y="252" font-size="11.5" font-family="var(--mono)" fill="var(--key)" font-weight="600">THE ONE THING THE SERVER WILL NOT DO FOR YOU</text>
+  <text x="40" y="276" font-size="12" font-family="var(--mono)" fill="var(--ink-2)">&#8220;If the storage version changes, existing objects are never converted automatically.&#8221;</text>
+  <text x="40" y="296" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">custom-resource-definition-versioning.md:1028 &middot; retrieved 2026-09-20 &middot; rung 3</text>
+</svg>
+</div>
+<figcaption>Rust marks the three stages that cost the writer time on every single request, and gold the two that cost you a design decision. The band at the bottom is the sentence that earns chapter 06 its own page: flipping <code>storage: true</code> on a new version is a one-line change that rewrites nothing at all, and the receipt for that is a list called <code>storedVersions</code> which only ever grows until someone does the work by hand.</figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05 &nbsp;·&nbsp; word four</p>
+<h2>Published in status</h2>
+<p>The last phrase is the one most often left as an afterthought, and it is the half of the contract that faces the user. A controller that converges perfectly and reports nothing is indistinguishable, from outside, from one that is wedged.</p>
+
+<p>Kubernetes makes spec and status separately writable on purpose. The conventions are blunt about why:</p>
+
+<div class="ev">
+<div class="ev-head"><span>api-conventions.md:322 &nbsp;·&nbsp; custom-resource-definitions.md:1776</span><span class="rung rung-3">rung 3 &nbsp;official docs</span></div>
+<pre>The PUT and POST verbs on objects MUST ignore the <b>status</b> values, to avoid
+accidentally overwriting the status in read-modify-write scenarios.
+
+The <b>.metadata.generation</b> value is incremented for all changes, <i>except for
+changes to .metadata or .status</i>.</pre>
+<div class="cmd">sed -n '322p' api-conventions.md ; sed -n '1776,1777p' custom-resource-definitions.md   # retrieved 2026-09-20</div>
+</div>
+
+<p>That second sentence is small and has a large consequence. <code>generation</code> counts spec changes. A controller writing status does not move it. So the standard way to tell "has the controller seen my change?" is to compare the <code>generation</code> the user's write produced against an <code>observedGeneration</code> the controller wrote into status, and the standard way to build a runaway reconcile loop is to write status on every pass with no predicate, which produces an update event, which produces another reconcile, with <code>generation</code> frozen the whole time so the object looks idle.</p>
+
+<div class="note">
+<span class="lab">A trap that survives into 1.37</span>
+<p>Kubernetes 1.36 turned on a feature gate called <code>CRDObservedGenerationTracking</code>, and the name invites a wrong reading. Its two markers sit on <code>CustomResourceDefinitionCondition.ObservedGeneration</code> and <code>CustomResourceDefinitionStatus.ObservedGeneration</code>: the <em>CustomResourceDefinition object's own</em> status, at <code>apiextensions-apiserver@v0.37.0 pkg/apis/apiextensions/v1/types.go:359</code> and <code>:388</code>. Nothing in it touches your custom resources.</p>
+<p>Read as "the API server now maintains <code>observedGeneration</code> for my CRs", it would change chapter 02's design advice outright. Chapter 02 settles it with a ten-line experiment on envtest.</p>
+</div>
+
+<p>Conditions are the other half of publishing, and they come with a rule most implementations break. The conventions require <code>Reason</code> on every condition, require condition arrays to be keyed maps (<code>+listType=map</code>), and (the part that kills the common interview answer) state that there is no generic way to summarise them:</p>
+
+<div class="ev">
+<div class="ev-head"><span>api-conventions.md:393 and :470</span><span class="rung rung-3">rung 3 &nbsp;official docs</span></div>
+<pre>Without further knowledge of the conditions, it is <b>not possible to compute a
+generic summary</b> of the conditions on a resource.
+
+Use of the <i>Reason</i> field is required.</pre>
+<div class="cmd">sed -n '388,394p;468,471p' api-conventions.md   # retrieved 2026-09-20</div>
+</div>
+
+<p>"Just check Ready" is therefore not a general answer, because polarity is per-condition: for some, <code>True</code> is healthy; for others, <code>False</code> is. An interviewer who asks how a user knows the operator is done is asking whether you know that.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 340" role="img" aria-label="A spec write raises generation from 4 to 5 and produces a watch event; a status write leaves generation at 5 but still produces a watch event, so a reconciler that writes status every pass feeds itself an endless loop while generation never moves">
+  <defs>
+    <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <text x="24" y="26" font-size="11" font-family="var(--mono)" fill="var(--key)" letter-spacing="1.4" font-weight="600">A SPEC WRITE: THE USER CHANGES SOMETHING</text>
+
+  <rect x="24" y="40" width="150" height="52" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="99" y="62" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">PATCH spec</text>
+  <text x="99" y="80" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">container: app2</text>
+
+  <line x1="178" y1="66" x2="228" y2="66" stroke="currentColor" stroke-width="1.4" marker-end="url(#a5)"/>
+
+  <rect x="232" y="40" width="186" height="52" rx="5" fill="var(--panel)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="325" y="62" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">generation 4 &rarr; <tspan fill="var(--key)" font-weight="600">5</tspan></text>
+  <text x="325" y="80" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">resourceVersion moves too</text>
+
+  <line x1="422" y1="66" x2="472" y2="66" stroke="currentColor" stroke-width="1.4" marker-end="url(#a5)"/>
+  <rect x="476" y="40" width="150" height="52" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="551" y="70" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">watch event</text>
+
+  <line x1="630" y1="66" x2="680" y2="66" stroke="currentColor" stroke-width="1.4" marker-end="url(#a5)"/>
+  <rect x="684" y="40" width="192" height="52" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="780" y="62" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reconcile runs</text>
+  <text x="780" y="80" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">correct and wanted</text>
+
+  <line x1="24" y1="112" x2="876" y2="112" stroke="var(--rule)" stroke-width="1"/>
+
+  <text x="24" y="142" font-size="11" font-family="var(--mono)" fill="var(--edge)" letter-spacing="1.4" font-weight="600">A STATUS WRITE: THE CONTROLLER REPORTS BACK</text>
+
+  <rect x="24" y="156" width="150" height="52" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="99" y="178" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">PUT /status</text>
+  <text x="99" y="196" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">archivePath: &hellip;</text>
+
+  <line x1="178" y1="182" x2="228" y2="182" stroke="currentColor" stroke-width="1.4" marker-end="url(#a5)"/>
+
+  <rect x="232" y="156" width="186" height="52" rx="5" fill="var(--panel)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="325" y="178" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">generation <tspan fill="var(--edge)" font-weight="600">5 &rarr; 5</tspan></text>
+  <text x="325" y="196" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">frozen, but RV moves</text>
+
+  <line x1="422" y1="182" x2="472" y2="182" stroke="currentColor" stroke-width="1.4" marker-end="url(#a5)"/>
+  <rect x="476" y="156" width="150" height="52" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="551" y="186" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">watch event</text>
+
+  <line x1="630" y1="182" x2="680" y2="182" stroke="currentColor" stroke-width="1.4" marker-end="url(#a5)"/>
+  <rect x="684" y="156" width="192" height="52" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="780" y="178" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reconcile runs again</text>
+  <text x="780" y="196" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">which writes status again</text>
+
+  <path d="M780 212 L780 240 L99 240 L99 214" fill="none" stroke="var(--edge)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a5)"/>
+  <text x="440" y="234" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">and round again, at whatever rate the queue allows</text>
+
+  <rect x="24" y="264" width="852" height="60" rx="5" fill="var(--panel)" stroke="var(--struct)" stroke-width="1.5"/>
+  <text x="44" y="288" font-size="12" font-family="var(--mono)" fill="var(--ink-2)">A client watching <tspan fill="var(--key)" font-weight="600">generation</tspan> sees 5, then 5, then 5. The object looks completely idle.</text>
+  <text x="44" y="309" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">Chapter 02 measures the rate, and which events GenerationChangedPredicate drops to stop it.</text>
+</svg>
+</div>
+<figcaption>Both rows end in a reconcile; only the top row was asked for. The mechanism is the one sentence quoted above: <code>generation</code> is incremented for every change <em>except</em> changes to <code>.metadata</code> or <code>.status</code>, and the consequence is that the runaway loop leaves no trace in the field an operator would naturally watch. <b>The fix is a predicate, and the cost of the fix is the events it also drops</b>, which is why chapter 02 measures both halves.</figcaption>
+</figure>
+
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>The system these rounds design</h2>
+<p>Every chapter is a deeper pass on one operator, built for this set: a <strong>checkpoint operator</strong>. A <code>Checkpoint</code> resource names a pod and a container; the controller resolves which node that pod is on, calls the kubelet's checkpoint endpoint, and records where the archive landed.</p>
+
+<p>It was chosen because it does not exist upstream (the kubelet has exposed a checkpoint endpoint since 1.25 and nothing drives it) and because its external state is real, local and countable. A finalizer that fails here leaves a <code>.tar</code> on a node's disk, which you can go and count. That gives chapter 04 something to count.</p>
+
+<p>At this point the operator does exactly three things and deliberately no more. Its spec has three fields; it has no finalizer, no conditions, no webhook, no second version and no retention policy. Each of those arrives in the chapter that argues for it, which is the only way the arguments stay honest.</p>
+
+<div class="ev">
+<div class="ev-head"><span>stage 0 &nbsp;·&nbsp; the end-to-end round trip, on the lab node</span><span class="rung rung-1">rung 1 &nbsp;ran it</span></div>
+<pre>$ kubectl apply -f config/samples/checkpoint_v1alpha1_checkpoint.yaml
+checkpoint.checkpoint.mystman.com/roundtrip created
+
+$ kubectl get checkpoint roundtrip -o jsonpath='{.status}'
+status:
+  archivePath: <b>/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-19T23:31:47Z.tar</b>
+
+$ kubectl -n kube-checkpointer-system logs deploy/kube-checkpointer-controller-manager
+2026-09-19T23:31:47Z  INFO  checkpoint taken  {"controller": "checkpoint",
+  "Checkpoint": {"name":"roundtrip","namespace":"default"}, "pod": "default/counter",
+  "container": "app", "node": "opnode", "archivePath": "/var/lib/kubelet/checkpoints/..."}</pre>
+<div class="cmd">cat demos/output/stage-00-roundtrip.txt   # Kubernetes v1.37.0, CRI-O 1.37.0, CRIU 4.2.1, arm64</div>
+</div>
+
+<p>That transcript is here for one reason: it is the evidence that the system described on this page exists and runs, so the chapters that follow are analysing a system that runs. The architecture behind it (whether the controller is a Deployment pinned to a node or a DaemonSet, how the archives are pruned, what happens to them on delete) is chapters 03 and 04's subject, and those decisions have deliberately not been made yet.</p>
+
+<div class="links">
+  <a class="res" href="https://github.com/mystman/kube-checkpointer"><span class="badge b-src">code</span><span class="t">mystman/kube-checkpointer</span><span class="m">the operator, tagged per chapter</span></a>
+  <a class="res" href="https://github.com/mystman/k8s-internals/tree/main/operator-design-rounds/lab"><span class="badge b-lab">lab</span><span class="t">operator-design-rounds/lab</span><span class="m">five scripts, three tiers, eight traps commented</span></a>
+  <a class="res" href="https://github.com/mystman/k8s-internals/blob/main/operator-design-rounds/research-note.md"><span class="badge b-doc">note</span><span class="t">research-note.md</span><span class="m">baseline, locators, open questions, corrections log</span></a>
+  <a class="res" href="https://github.com/mystman/k8s-internals/blob/main/operator-design-rounds/prediction-log.md"><span class="badge b-doc">log</span><span class="t">prediction-log.md</span><span class="m">what was expected, written before each measurement</span></a>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Every term, defined once</h2>
+<p>Chapters 01 to 08 assume this vocabulary and do not re-explain it. One line each; the chapter that takes each term apart is named in the third column.</p>
+
+<div class="tbl tbl-terms">
+<table>
+<thead><tr><th>Term</th><th>What it means</th><th>Taken apart in</th></tr></thead>
+<tbody>
+<tr><td>CRD</td><td>A CustomResourceDefinition: the schema you hand the API server so it will serve a new kind of object. It is itself an object, with its own spec and status.</td><td>01</td></tr>
+<tr><td>CR</td><td>One instance of the kind a CRD defines. <code>Checkpoint/roundtrip</code> is a CR.</td><td>01</td></tr>
+<tr><td>GVK</td><td>Group, Version, Kind: the three-part name of a type, here <code>checkpoint.mystman.com/v1alpha1, Kind=Checkpoint</code>. The lowercase plural in the URL is the <em>resource</em>, which is a different word on purpose.</td><td>01, 06</td></tr>
+<tr><td>spec</td><td>What the user declared they want. The API server refuses to let a status write touch it.</td><td>01, 02</td></tr>
+<tr><td>status</td><td>What the controller observed to be true, served by a separate <code>/status</code> subresource so the two writers cannot clobber one another.</td><td>02</td></tr>
+<tr><td>reconcile</td><td>One function, given only an object's name, responsible for making the world match that object's spec. It may be called at any time, for any reason, including no reason at all.</td><td>02, 03</td></tr>
+<tr><td>level-triggered</td><td>Reacting to the current state rather than to the event that announced it. A dropped event costs nothing; a dropped <em>state</em> costs everything.</td><td>02, 07</td></tr>
+<tr><td>cache</td><td>The controller's in-process copy of every object it watches, kept current by a watch. Reads go here. At fifty thousand objects it is also where the memory went.</td><td>03</td></tr>
+<tr><td>informer</td><td>The machinery that fills the cache and calls handlers when it changes. One per watched type, shared between controllers in the same manager.</td><td>03</td></tr>
+<tr><td>workqueue</td><td>Where changed object names wait to be reconciled. De-duplicating, rate-limited, and, since controller-runtime v0.25, prioritised by default.</td><td>07</td></tr>
+<tr><td>ownerRef</td><td>A field naming an object's owner, so garbage collection removes it when the owner goes. It does nothing by itself: a controller has to be running to act on it, which is exactly what envtest lacks.</td><td>04, 08</td></tr>
+<tr><td>finalizer</td><td>A string in <code>metadata.finalizers</code> that blocks deletion until a controller removes it. The object gets a <code>deletionTimestamp</code> and then waits, and <code>--force</code> will not move it.</td><td>04</td></tr>
+<tr><td>admission</td><td>The stretch of a write request between authorisation and persistence, where a webhook or a policy may reject or rewrite the object. Every millisecond spent here is on the user's write path.</td><td>05</td></tr>
+<tr><td>conversion</td><td>Serving one stored object at more than one version. Someone has to translate: either the API server, from what you declared, or a webhook you run and must keep up.</td><td>06</td></tr>
+<tr><td>storage version</td><td>The single version actually written to etcd. Changing it converts nothing that is already stored.</td><td>06</td></tr>
+<tr><td>leader election</td><td>A lease held by one replica so the others stay idle, which is what stops "two replicas for HA" meaning "two controllers fighting". Default lease 15s, renew deadline 10s.</td><td>07</td></tr>
+<tr><td>capability level</td><td>Operator SDK's five-rung ladder, Basic Install through Auto Pilot. A framing, never a standard, and an ageing one: its page was last edited in 2024.</td><td>09</td></tr>
+<tr><td>evidence rung</td><td>This corpus's own device for saying how a claim was established: 1 ran it &middot; 2 read the source &middot; 3 official docs &middot; 4 could not verify.</td><td>every page</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>How to read this set</h2>
+<p class="lede">Three conventions, all introduced here so the chapters never have to stop and explain themselves: the shape each chapter takes, the rung marked against each claim, and the fact that the chapters form one continuous round, so they do not stand alone.</p>
+
+<h3>The chapter shape</h3>
+<p>Each chapter is one design round, in the order the published interview frameworks agree on: requirements, then API, then components, then a deep dive, then failure modes and trade-offs. Those frameworks disagree about acronyms and agree about order. Where they also agree is that the round is graded on process more than on the architecture, with two additions to the senior bar in recent years: explicit cost reasoning, and volunteering failure modes before being asked.</p>
+
+<p>The rung discipline is what makes that gradeable at all. When an interviewer asks "how do you know?" or "what does that cost?", the rung is the answer to the question they asked.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Chapter section</th><th>What goes in it</th><th>Rung discipline</th></tr></thead>
+<tbody>
+<tr><td><strong>The prompt</strong></td><td>One sentence, phrased the way an interviewer would say it</td><td>-</td></tr>
+<tr><td><strong>What to ask first</strong></td><td>Four to six clarifying questions, each with how the answer changes the design</td><td>-</td></tr>
+<tr><td><strong>Requirements and constraints</strong></td><td>Functional and non-functional, as a table, with the numbers that matter</td><td>-</td></tr>
+<tr><td><strong>The design</strong></td><td>API and schema first, then components</td><td>rung 2 or 3 for every convention cited</td></tr>
+<tr><td><strong>The deep dive</strong></td><td>The measurement. This is where the evidence blocks live.</td><td><strong>rung 1</strong></td></tr>
+<tr><td><strong>Failure modes</strong></td><td>Measured where possible, quoted where not</td><td>rung 1 or 3, labelled either way</td></tr>
+<tr><td><strong>Trade-offs</strong></td><td>A table with a measured column, and no adjectives in it</td><td>rung 1</td></tr>
+<tr><td><strong>At ten times the scale</strong></td><td>What the measurement predicts, and where it stops predicting</td><td>rung 1 extrapolated &rarr; say so, or rung 4</td></tr>
+<tr><td><strong>Closing note</strong></td><td>Durable versus run-specific; what was not verified</td><td>house convention</td></tr>
+<tr><td><strong>The round, spoken</strong></td><td>A full mock round against the six coverage slots</td><td>-</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>The rungs, and the two modes</h3>
+<p>Every claim on every page in this corpus carries a rung. Rung 4 is a result worth printing: "this is CRI-O-only and I ran it on one node, so the containerd behaviour is quoted rather than measured" is more useful to a reader than confident prose covering the gap.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Rung</th><th>Means</th><th>Appears as</th></tr></thead>
+<tbody>
+<tr><td><strong>1</strong> ran it</td><td>Executed here, real stdout captured</td><td>A verbatim block with the command under it</td></tr>
+<tr><td><strong>2</strong> read the source</td><td>The implementation opened in this toolchain</td><td>A quote plus a <code>file.go:LINE</code> locator</td></tr>
+<tr><td><strong>3</strong> official docs</td><td>Upstream documentation or a KEP</td><td>A quote, the file and line, and a retrieval date</td></tr>
+<tr><td><strong>4</strong> could not verify</td><td>Platform, access or tooling prevented it</td><td>Said plainly, in the text, where the claim is made</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>A page also declares its <strong>mode</strong> in the masthead, and the two are never mixed up. <strong>Mode A</strong> pages say "measured on &hellip;" and carry demos you can run. <strong>Mode B</strong> pages say "verified against &hellip; retrieved &lt;date&gt;" and carry a <code>sources.md</code> instead. This page is neither: it is an <strong>orientation</strong> chapter, it measures nothing of its own, and its masthead says so in the first line.</p>
+
+<div class="note">
+<span class="lab">Two failure modes this set watches for in itself</span>
+<p><strong>Locator drift</strong>: a <code>file.go:LINE</code> that was right two releases ago. Re-reading the brief's locators for this set found six that had moved, none of which made the underlying claim wrong and all of which would have made it uncheckable. Section 1.10 of the research note lists them.</p>
+<p><strong>Rung inflation</strong>: a documentation-sourced claim written in measured-sounding prose. The hedge the evidence earned stays in: "documented as", not "is".</p>
+</div>
+
+<h3>Where we are in the round</h3>
+<p>These chapters are one interview loop. They are not eight independent articles. The same system is examined in the order an interviewer would actually go: API, then the loop, then scale, then deletion, then admission, then versioning, then failover, then testing.</p>
+
+<p>That has a real cost and the set should own it: a reader who arrives at chapter 05 from a search result will be missing context that chapters 01 to 04 established. The mitigation is a one-line "where we are in the round" at the top of every chapter, plus this page, which is where such a reader gets sent. The alternative (re-explaining the system eight times) would make every chapter worse to serve a reader who can click once.</p>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Headline findings</h2>
+
+<div class="stub">
+<span class="lab">This table is deliberately empty</span>
+<p>The set is in progress. Stage 0 (the lab, the skeleton operator, the research note) is complete; chapters 01 to 08 are not written, so there are no findings to report and the cells say so.</p>
+<p>Filling this in before the measurements exist would be the exact failure the rung system is built to prevent. It is the same discipline as rung 4: saying what is not yet known beats implying it is known.</p>
+</div>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Ch.</th><th>Title</th><th>The design question</th><th>Headline finding</th></tr></thead>
+<tbody>
+<tr><td class="num">01</td><td>Design the API Before the Controller</td><td>"Design the API for an operator that checkpoints containers on a schedule. Start with the CRD."</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">02</td><td>Spec, Status, and the Loop You Cannot See</td><td>"How does a client know your operator has seen its change?"</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">03</td><td>The Cache Is the Design</td><td>"Your operator OOMs at fifty thousand objects. What did you get wrong, and what do you change?"</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">04</td><td>The Delete That Isn't</td><td>"Your operator writes an archive per custom resource. How do you guarantee the archive is gone when the CR is?"</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">05</td><td>The Admission Path Is a Latency Budget</td><td>"You need to reject invalid specs and default a field. Webhook, CEL in the schema, or an admission policy?"</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">06</td><td>Two Versions, One Object</td><td>"You shipped v1alpha1 and have users. Design v1."</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">07</td><td>Failover, Backoff, and the Queue You Did Not Configure</td><td>"Two replicas for HA. What is your real RTO, and what does one broken reconciler do to the cluster?"</td><td class="pending">not yet measured</td></tr>
+<tr><td class="num">08</td><td>What Your Tests Cannot See</td><td>"How do you test this, and what will the tests never catch?"</td><td class="pending">not yet measured</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Each row is filled in only after that chapter's measurement has run and its entry in the <a href="https://github.com/mystman/k8s-internals/blob/main/operator-design-rounds/prediction-log.md">prediction log</a> has been closed. If the set stops short of eight chapters, the unwritten rows come out, and nothing is quietly left blank.</p>
+</section>
+
+<section id="s10">
+<p class="sec-n">Section 10</p>
+<h2>The round, spoken</h2>
+<p class="lede">The drills are the point of this set. A design answer you cannot say out loud under time pressure is not an answer you have.</p>
+
+<p>Every chapter's drills are scored against six coverage slots, and the slots map onto the interview sections exactly. Coverage is what gets scored.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 300" role="img" aria-label="Six drill coverage slots mapped onto the chapter sections they draw from: context from the prompt, constraint from requirements, options and tradeoff from the trade-offs table, choice from the design, and evidence from the chapter's rung-one measurement">
+  <defs>
+    <marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+
+  <text x="24" y="26" font-size="11" font-family="var(--mono)" fill="var(--ink-3)" letter-spacing="1.5">THE CHAPTER</text>
+  <text x="600" y="26" font-size="11" font-family="var(--mono)" fill="var(--struct)" letter-spacing="1.5" font-weight="600">THE SPOKEN SLOT</text>
+
+  <rect x="24" y="40" width="260" height="34" rx="4" fill="var(--panel)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="40" y="62" font-size="11.5" font-family="var(--mono)" fill="var(--ink-2)">&sect; The prompt</text>
+  <rect x="24" y="82" width="260" height="34" rx="4" fill="var(--panel)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="40" y="104" font-size="11.5" font-family="var(--mono)" fill="var(--ink-2)">&sect; Requirements and constraints</text>
+  <rect x="24" y="124" width="260" height="34" rx="4" fill="var(--panel)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="40" y="146" font-size="11.5" font-family="var(--mono)" fill="var(--ink-2)">&sect; Trade-offs: the options</text>
+  <rect x="24" y="166" width="260" height="34" rx="4" fill="var(--panel)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="40" y="188" font-size="11.5" font-family="var(--mono)" fill="var(--ink-2)">&sect; The design</text>
+  <rect x="24" y="208" width="260" height="34" rx="4" fill="var(--panel)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="40" y="230" font-size="11.5" font-family="var(--mono)" fill="var(--ink-2)">&sect; Trade-offs: the measured column</text>
+  <rect x="24" y="250" width="260" height="34" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="40" y="272" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">&sect; The deep dive: rung 1</text>
+
+  <line x1="290" y1="57" x2="590" y2="57" stroke="var(--struct)" stroke-width="1.2" marker-end="url(#a6)"/>
+  <line x1="290" y1="99" x2="590" y2="99" stroke="var(--struct)" stroke-width="1.2" marker-end="url(#a6)"/>
+  <line x1="290" y1="141" x2="590" y2="141" stroke="var(--struct)" stroke-width="1.2" marker-end="url(#a6)"/>
+  <line x1="290" y1="183" x2="590" y2="183" stroke="var(--struct)" stroke-width="1.2" marker-end="url(#a6)"/>
+  <line x1="290" y1="225" x2="590" y2="225" stroke="var(--struct)" stroke-width="1.2" marker-end="url(#a6)"/>
+  <line x1="290" y1="267" x2="590" y2="267" stroke="var(--level)" stroke-width="2.4" marker-end="url(#a6)"/>
+
+  <rect x="596" y="40" width="280" height="34" rx="4" fill="var(--panel-2)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="614" y="62" font-size="12" font-family="var(--mono)" fill="var(--ink)">Context: what were you handed?</text>
+  <rect x="596" y="82" width="280" height="34" rx="4" fill="var(--panel-2)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="614" y="104" font-size="12" font-family="var(--mono)" fill="var(--ink)">Constraint: what was fixed?</text>
+  <rect x="596" y="124" width="280" height="34" rx="4" fill="var(--panel-2)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="614" y="146" font-size="12" font-family="var(--mono)" fill="var(--ink)">Options: what else was possible?</text>
+  <rect x="596" y="166" width="280" height="34" rx="4" fill="var(--panel-2)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="614" y="188" font-size="12" font-family="var(--mono)" fill="var(--ink)">Choice: what did you pick?</text>
+  <rect x="596" y="208" width="280" height="34" rx="4" fill="var(--panel-2)" stroke="var(--rule)" stroke-width="1.2"/>
+  <text x="614" y="230" font-size="12" font-family="var(--mono)" fill="var(--ink)">Tradeoff: what did you give up?</text>
+  <rect x="596" y="250" width="280" height="34" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2.4"/>
+  <text x="614" y="272" font-size="12" font-family="var(--mono)" fill="var(--ink)" font-weight="600">Evidence: how do you know?</text>
+</svg>
+</div>
+<figcaption>Five of the six slots can be filled from reasoning alone, and most candidates fill them well. The sixth is the one this whole set exists to make answerable: a design answer that reaches <b>Evidence</b> carrying a number you measured yourself is a different kind of answer, and it is the only slot the chapters spend a lab evening on.</figcaption>
+</figure>
+
+<p>Chapter 00 makes no measurement of its own, so its drills are vocabulary and contract drills. They are the cheapest ones to get wrong in an interview and the fastest to fix.</p>
+
+<div class="drill">
+<p class="q">"Design an operator for me." Before you draw anything, what have I actually asked you for?</p>
+<p class="hits">A strong answer hits</p>
+<ul>
+<li>Names the contract: level-triggered convergence on a declared spec, with the result published in status</li>
+<li>Says what the API object is before saying what the controller does: the schema is the interface</li>
+<li>Asks at least one clarifying question about the external system before any about the CRD</li>
+<li class="honest">Volunteers that "operator" is a pattern: nothing in Kubernetes enforces any of this, and a controller that ignores the contract still runs</li>
+</ul>
+<p class="ref">&sect;01 &middot; slot: Context</p>
+</div>
+
+<div class="drill">
+<p class="q">What is the difference between level-triggered and edge-triggered, and why does Kubernetes insist on the first?</p>
+<p class="hits">A strong answer hits</p>
+<ul>
+<li>Level reacts to current state; edge reacts to the transition that was announced</li>
+<li>A dropped event costs nothing because the controller re-reads the object anyway</li>
+<li>The workqueue holds names and de-duplicates them: that is the mechanism</li>
+<li>The conventions state it as a rule, at <code>api-conventions.md:312</code></li>
+<li class="honest">Admits where it bites: an operator that reads data out of the event object instead of re-reading has built an edge-triggered system inside a level-triggered one, and it will look fine until something is missed</li>
+</ul>
+<p class="ref">&sect;02 &middot; slots: Context, Constraint</p>
+</div>
+
+<div class="drill">
+<p class="q">A user applies a change. Walk me through how they find out whether your operator has seen it.</p>
+<p class="hits">A strong answer hits</p>
+<ul>
+<li><code>metadata.generation</code> increments on spec changes and on nothing else</li>
+<li>The controller writes <code>status.observedGeneration</code>; the client compares the two</li>
+<li>Status is a separate subresource so a status write cannot clobber a concurrent spec write</li>
+<li>Conditions carry their own <code>observedGeneration</code>, and <code>Reason</code> is required on every one</li>
+<li class="honest">Names the trap: writing status every reconcile with no predicate produces an unbounded loop that is invisible, because <code>generation</code> never moves while it spins</li>
+</ul>
+<p class="ref">&sect;05 &middot; slots: Choice, Tradeoff</p>
+</div>
+
+<div class="drill">
+<p class="q">Your reconcile is called twice for the same object with nothing changed in between. Is that a bug?</p>
+<p class="hits">A strong answer hits</p>
+<ul>
+<li>No, it is the expected case, and the reason idempotence is a requirement with teeth</li>
+<li>Names at least two sources: resync (10-hour default with 10% jitter), controller restart, a retry, a status write of your own</li>
+<li>Says what idempotence means concretely here: the second call must not produce a second archive</li>
+<li class="honest">Separates the two halves: the reconcile function can be idempotent while the external call it makes is not, and that gap is where the real bugs live</li>
+</ul>
+<p class="ref">&sect;03 &middot; slots: Constraint, Evidence</p>
+</div>
+
+<div class="drill">
+<p class="q">You have a validation rule to enforce. Where does it go?</p>
+<p class="hits">A strong answer hits</p>
+<ul>
+<li>Three candidate homes: CEL in the CRD schema, a <code>ValidatingAdmissionPolicy</code>, a validating webhook</li>
+<li>All three sit on the user's write path, so the question is a latency question before it is a correctness one</li>
+<li>Schema CEL is costed by the API server before it will serve the rule: a rule can be rejected for being too expensive to run</li>
+<li>Only the webhook can call out to another system, and that is the only reason to accept its cost</li>
+<li class="honest">Flags what is not yet measured: this page carries no number for any of the three. Chapter 05 does</li>
+</ul>
+<p class="ref">&sect;04 &middot; slots: Options, Tradeoff</p>
+</div>
+
+<div class="drill">
+<p class="q">I ask "how do you know?" about something you just asserted. What are your options?</p>
+<p class="hits">A strong answer hits</p>
+<ul>
+<li>Four honest answers, in descending strength: I ran it &middot; I read the source &middot; the docs say so &middot; I could not verify that</li>
+<li>The fourth is a real answer and saying it costs less than being caught</li>
+<li>Names the shape of the evidence each rung produces: output with the command, a file and line, a quote and a date, or a plain statement of the gap</li>
+<li class="honest">The trap to name unprompted: a docs-sourced claim delivered in measured-sounding prose. "Documented as" and "measured at" are different claims and an interviewer can tell.</li>
+</ul>
+<p class="ref">&sect;08 &middot; slot: Evidence</p>
+</div>
+</section>
+
+<section id="close">
+<p class="sec-n">Closing</p>
+<h2>What this page is standing on</h2>
+
+<h3>Solid, and unlikely to move</h3>
+<p>The contract itself, and the four phrases it decomposes into. The spec/status split and the rule that <code>generation</code> ignores status writes. Level-triggered as a written convention, with a locator behind it. The finalizer semantics. That changing the storage version converts nothing already stored. These are API conventions and documented server behaviour, and they have been stable for years.</p>
+
+<h3>Version-specific, and stated with its version</h3>
+<p>Every default quoted here belongs to <strong>controller-runtime v0.25.0</strong> and will move: one concurrent reconcile, a two-minute cache sync timeout, a 15-second lease, priority queue on by default, low priority at <code>-100</code>. The feature-gate trajectories belong to <strong>Kubernetes v1.37.0</strong> and several of them are one release old. The <code>ContainerCheckpoint</code> feature the lab depends on is still <code>BETA</code>.</p>
+
+<h3>Not verified here, deliberately</h3>
+<p>Everything in section 09. No chapter has been written, so no finding has been measured, and this page carries none. The one transcript it does show (the round trip in section 06) proves the system exists; it measures nothing about how to design it.</p>
+<p>Also unverified: the claims in section 08 about what interviewers reward. There is no primary source for that. The published guides converge, they are secondary by nature, and no operator-specific design round appears in any of them. Treated as <strong>rung 3 at best, often rung 4</strong>, and never dressed as more.</p>
+
+<h3>Open, and tracked in writing</h3>
+<p>Eight questions inherited from this set's planning pass are carried in <a href="https://github.com/mystman/k8s-internals/blob/main/operator-design-rounds/research-note.md">the research note</a> with their status against each. Three closed during stage 0; two are half closed by source reading and await an experiment; three are still open. Chapters close them; nothing is quietly dropped.</p>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <div class="wrap" style="padding:0">
+  Operator Design Rounds &middot; chapter 00 of 08 &middot; orientation: no measurements of its own<br>
+  Kubernetes v1.37.0 &middot; controller-runtime v0.25.0 &middot; kubebuilder v4.16.0 &middot; Go 1.27.1 &middot; locators re-opened 2026-09-20<br>
+  Next: 01, Design the API Before the Controller &middot; <span style="color:var(--struct)">not yet published</span><br>
+  <a href="https://github.com/mystman/k8s-internals/tree/main/operator-design-rounds">the whole set on GitHub</a>
+  </div>
+</footer>
+</div>
+<script src="../../js/mode.js"></script>
+</body>
+</html>

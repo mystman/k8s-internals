@@ -1,0 +1,228 @@
+/* chapter.css: the Bauhaus style of mystman.com, written for the chapter pages of this repository.
+
+   Source: mystman.github.io at c7a3154 (2026-12-05), css/styles/bauhaus.css and css/post.css.
+   Those files style a blog post (.post, .post-header, .callout); the chapters use other markup
+   (.masthead, .rail, .ev, .finding, .drill), so this file copies the two palettes by value and
+   restates the same structure for the chapter classes. Nothing is loaded from mystman.com.
+   If the site's palette changes, update the two token blocks below by hand.
+
+   A page turns the style on with <html lang="en" data-style="bauhaus" data-mode="dark">,
+   the Jost and JetBrains Mono fonts link, the pre-paint script for the saved mode,
+   a .mode-toggle button and ../../js/mode.js at the end of <body>. Dark is the default.
+
+   Figure tokens, one role each, held across every chapter:
+     --level   the current state, the cache, the controller's own process   dark emerald, light blue
+     --key     the namespace/name key, declared state                       dark gold,    light ochre
+     --edge    the event payload, what is discarded, the archive            dark rust,    light red
+     --struct  structure and method                                         dark azure,   light black
+   Small text in a figure uses the -ink variant: a rule near the end of this file swaps it in,
+   so the SVG markup stays as written. The kubelet set's aliases (--runtime, --declared, --archive)
+   map onto the same roles. */
+
+/* ---------- dark (default): bauhaus.css dark, figure tokens from post.css ---------- */
+:root {
+  --bh-ground:#0a192f; --bh-panel:#112240; --bh-ink:#e6f1ff; --bh-body:#ccd6f6; --bh-muted:#8892b0;
+  --bh-heavy:#e6f1ff; --bh-mountain:#ffd700; --bh-bar:#007FFF; --bh-red-fill:#D14A10;
+  --bh-yellow:#ffd700; --bh-on-yellow:#0a192f; --bh-red:#E8703D; --bh-link:#5aa9ff; --bh-code:#1a2d50;
+
+  --ink:#e6f1ff; --ink-2:#007FFF; --ink-3:#8892b0; --panel:#112240; --panel-2:#0e1c38;
+  --rule:rgba(178,151,88,.22); --rule-2:rgba(178,151,88,.12); --warn:#ff7a7a;
+  --level:#50C878; --level-soft:rgba(80,200,120,.13);
+  --key:#ffd700;   --key-soft:rgba(255,215,0,.13);
+  --struct:#007FFF; --struct-soft:rgba(0,127,255,.12); --struct-ink:#3D9BFF;
+  --edge:#D14A10;  --edge-soft:rgba(209,74,16,.15); --edge-ink:#E8703D;
+}
+
+/* ---------- light: bauhaus.css light ---------- */
+:root[data-mode="light"] {
+  --bh-ground:#f2ede4; --bh-panel:#faf6ee; --bh-ink:#111; --bh-body:#1c1c1c; --bh-muted:#5c5850;
+  --bh-heavy:#111; --bh-mountain:#be1e2d; --bh-bar:#21409a; --bh-red-fill:#be1e2d;
+  --bh-yellow:#f2c12e; --bh-on-yellow:#111; --bh-red:#be1e2d; --bh-link:#21409a; --bh-code:#e8e1d2;
+
+  --ink:#111; --ink-2:#111; --ink-3:#5c5850; --panel:#faf6ee; --panel-2:#ece5d6;
+  --rule:#111; --rule-2:#cfc7b4; --warn:#be1e2d;
+  --level:#21409a; --level-soft:rgba(33,64,154,.12);
+  --key:#7a5c00;   --key-soft:rgba(242,193,46,.45);
+  --struct:#111;   --struct-soft:rgba(17,17,17,.06); --struct-ink:#111;
+  --edge:#be1e2d;  --edge-soft:rgba(190,30,45,.10); --edge-ink:#a8192a;
+}
+
+/* ---------- both modes: aliases and fonts ---------- */
+:root {
+  --runtime:var(--level);  --runtime-soft:var(--level-soft);
+  --declared:var(--key);   --declared-soft:var(--key-soft);
+  --archive:var(--edge);   --archive-soft:var(--edge-soft);   --archive-ink:var(--edge-ink);
+  --measured:var(--level); --ground:var(--bh-ground); --shadow:none;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  --sans:"Jost",system-ui,sans-serif; --serif:var(--sans);
+}
+
+/* ---------- page ---------- */
+*{box-sizing:border-box}
+html{overflow-x:clip}
+body{margin:0;background:var(--bh-ground);color:var(--bh-body);font-family:var(--sans);font-size:17.5px;
+  line-height:1.65;-webkit-font-smoothing:antialiased;padding-inline:20px;overflow-x:clip}
+.wrap{max-width:1120px;margin:0 auto}
+h1,h2,h3{font-family:var(--sans);color:var(--bh-ink)}
+
+/* light/dark button, top right (bauhaus.css .mode-toggle) */
+.topbar{display:flex;justify-content:flex-end;padding:20px 0 0}
+.mode-toggle{display:inline-flex;align-items:center;gap:.4em;padding:.2em .6em .15em;font:500 .92rem/1.2 var(--sans);
+  cursor:pointer;color:var(--bh-ink);background:none;border:2px solid var(--bh-heavy);border-radius:0}
+.mode-toggle:hover,.mode-toggle:focus-visible{background:var(--bh-yellow);color:var(--bh-on-yellow);border-color:var(--bh-yellow)}
+
+/* masthead: full bleed, heavy base rule, lowercase title, the site's mountain on the rule */
+.masthead{position:relative;margin-inline:calc(50% - 50vw);padding-inline:calc(50vw - 50%);
+  padding-top:28px;padding-bottom:clamp(28px,5vh,52px);border-bottom:16px solid var(--bh-heavy)}
+.masthead::after{content:"";position:absolute;bottom:0;right:max(24px,calc(50vw - 560px));width:180px;aspect-ratio:20/14;
+  background:var(--bh-mountain);
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 6 20 14'%3E%3Cpath d='M2 20 L9 6 L14 14 L17 9 L22 20 Z'/%3E%3Cpath d='M11 20 L15 12 L19 20 Z'/%3E%3C/svg%3E") no-repeat center / contain;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 6 20 14'%3E%3Cpath d='M2 20 L9 6 L14 14 L17 9 L22 20 Z'/%3E%3Cpath d='M11 20 L15 12 L19 20 Z'/%3E%3C/svg%3E") no-repeat center / contain}
+.kicker{font-weight:700;font-size:.78rem;letter-spacing:.2em;text-transform:uppercase;color:var(--bh-ink);margin:0 0 40px}
+.kicker b{color:var(--bh-red);font-weight:700}
+h1{font-weight:900;text-transform:lowercase;letter-spacing:-.03em;line-height:.9;font-size:clamp(2.7rem,6.2vw,5.4rem);
+  max-width:16ch;margin:0 0 .45em;text-wrap:balance}
+.thesis{font-weight:500;font-size:1.15rem;line-height:1.55;max-width:60ch;color:var(--bh-ink);margin:0 0 26px}
+.thesis strong{font-weight:700}
+.thesis em{font-style:normal;border-bottom:3px solid var(--bh-yellow);padding-bottom:1px}
+.provenance{font-family:var(--mono);font-size:.74rem;line-height:1.8;color:var(--bh-muted);border-left:10px solid var(--bh-bar);
+  padding:2px 0 2px 14px;max-width:96ch;margin:0}
+.provenance b{color:var(--bh-ink);font-weight:700}
+
+/* layout: contents list beside the text on a wide screen, above it on a narrow one */
+.body-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0;padding-block:44px 90px}
+main{min-width:0}
+.rail{margin:0 0 2.4rem}
+.rail-inner{font-size:.95rem}
+.rail .rail-h{font-weight:700;font-size:.72rem;letter-spacing:.2em;text-transform:uppercase;color:var(--bh-ink);
+  border-bottom:2px solid var(--bh-heavy);padding-bottom:.4rem;margin:0}
+.rail a{display:block;padding:.45rem .2rem;border-bottom:2px solid var(--bh-heavy);color:var(--bh-ink);text-decoration:none;
+  font-weight:500;line-height:1.35}
+.rail a:hover{background:var(--bh-yellow);color:var(--bh-on-yellow)}
+
+/* sections: 2 px rule, the section label in a yellow block, lowercase heading */
+section{margin:0 0 62px;border-top:2px solid var(--bh-heavy);padding-top:18px;scroll-margin-top:24px}
+.sec-n{display:inline-block;background:var(--bh-yellow);color:var(--bh-on-yellow);font-weight:700;font-size:.72rem;
+  letter-spacing:.2em;text-transform:uppercase;padding:.3em .6em .25em;margin:0 0 14px}
+h2{font-weight:700;text-transform:lowercase;letter-spacing:-.01em;font-size:clamp(1.4rem,2.4vw,1.85rem);line-height:1.05;
+  margin:0 0 1.2rem;max-width:680px;text-wrap:balance}
+/* a name that keeps its case in a lowercase heading, such as CRIU or KEP-2008 (as in the posts) */
+h1 .keep-case,h2 .keep-case,h2 code,h3 code{text-transform:none}
+h3{font-weight:700;font-size:1.25rem;margin:2rem 0 .6rem}
+h3::before{content:"\25B2  ";color:var(--bh-red);font-size:.7em}
+
+/* prose */
+p{margin:0 0 1.1rem;max-width:680px}
+ul,ol{margin:0 0 1.1rem;padding-left:1.2rem;max-width:680px}
+li{margin-bottom:.5rem}
+strong{color:var(--bh-ink);font-weight:700}
+a{color:var(--bh-link);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}
+a:hover{background:var(--bh-yellow);color:var(--bh-on-yellow)}
+code{font-family:var(--mono);font-size:.85em;background:var(--bh-code);color:var(--bh-ink);padding:1px 5px;border-radius:0}
+:not(pre)>code{overflow-wrap:anywhere}   /* a long identifier breaks instead of running off a phone screen */
+
+/* evidence blocks (post.css .measured) */
+.ev{border:1px solid var(--rule);border-radius:0;background:var(--panel);margin:0 0 1.6rem;overflow:hidden}
+.ev-head{display:flex;flex-wrap:wrap;gap:.8rem;align-items:baseline;justify-content:space-between;padding:.5rem .9rem;
+  border-bottom:1px solid var(--rule-2);background:var(--panel-2);font-family:var(--mono);font-size:.7rem;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--ink-3)}
+.rung{font-weight:700;letter-spacing:.1em}
+/* rung colours are the same in every set; rung 3 takes --struct so it never reads as "discarded" */
+.rung-1{color:var(--level)} .rung-2{color:var(--key)} .rung-3{color:var(--struct-ink)}
+.rung-4{background:var(--warn);color:var(--bh-ground);padding:0 .4em}
+.ev pre{margin:0;padding:1rem;overflow-x:auto;font-family:var(--mono);font-size:.8rem;line-height:1.6;color:var(--ink);
+  background:var(--panel)}
+.ev pre b{color:var(--level);font-weight:700}
+.ev pre i{color:var(--edge-ink);font-style:normal}
+.cmd{font-family:var(--mono);font-size:.76rem;color:var(--ink-3);padding:.55rem .9rem;border-top:1px solid var(--rule-2);
+  background:var(--panel-2);overflow-wrap:anywhere}
+.cmd::before{content:"$ ";color:var(--level)}
+
+/* figures */
+figure{margin:1.8rem 0 2rem;padding:0}
+figure svg{display:block;width:100%;height:auto;color:var(--ink-2)}
+.fig-box{border:3px solid var(--bh-heavy);border-radius:0;background:var(--bh-panel);padding:1.1rem .9rem .6rem;overflow-x:auto}
+figcaption{font-size:.9rem;line-height:1.55;color:var(--bh-ink);border-left:8px solid var(--bh-bar);padding-left:12px;
+  margin-top:.9rem;max-width:680px}
+figcaption b{color:var(--bh-ink);font-weight:700}
+/* small coloured text in a figure takes the -ink variant, as in the posts */
+figure svg text[fill="var(--edge)"],figure svg text[fill="var(--archive)"]{fill:var(--edge-ink)}
+figure svg text[fill="var(--struct)"]{fill:var(--struct-ink)}
+
+/* callouts: a note is a panel with a red bar; a finding is the yellow block */
+.note{background:var(--bh-panel);border-left:14px solid var(--bh-red-fill);border-radius:0;padding:1rem 1.3rem;margin:0 0 1.6rem}
+.note p{margin:0 0 .6rem;max-width:64ch;font-size:1rem}
+.note p:last-child{margin-bottom:0}
+.note .lab,.finding .lab{display:block;font-weight:700;font-size:.72rem;letter-spacing:.2em;text-transform:uppercase;
+  color:var(--bh-ink);margin-bottom:.4rem}
+.finding{background:var(--bh-yellow);color:var(--bh-on-yellow);padding:1.2rem 1.4rem;margin:2rem 0 2.2rem;max-width:760px}
+.finding .lab,.finding p,.finding strong,.finding em,.finding a{color:var(--bh-on-yellow)}
+.finding p{margin:0 0 .8rem;font-weight:500;font-size:1.08rem;line-height:1.5}
+.finding p:last-child{margin-bottom:0}
+.finding code{background:rgba(0,0,0,.12);color:var(--bh-on-yellow)}
+
+/* operator set: opening paragraph, a placeholder for a chapter not yet written, its status cell */
+.lede{font-weight:500;font-size:1.12rem;line-height:1.55;color:var(--bh-ink);max-width:680px}
+.stub{border:2px dashed var(--bh-bar);background:var(--bh-panel);padding:1rem 1.3rem;margin:0 0 1.6rem}
+.stub .lab{display:block;font-weight:700;font-size:.72rem;letter-spacing:.2em;text-transform:uppercase;color:var(--bh-ink);margin-bottom:.4rem}
+.stub p{margin:0 0 .6rem;max-width:64ch;font-size:1rem}
+.stub p:last-child{margin-bottom:0}
+td.pending{font-family:var(--mono);font-size:.72rem;color:var(--struct-ink);letter-spacing:.06em}
+.slot{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--struct-ink);font-weight:700}
+
+/* tables (post.css .tbl) */
+.tbl{overflow-x:auto;margin:0 0 1.6rem;border:1px solid var(--rule);border-radius:0;background:var(--panel)}
+table{border-collapse:collapse;width:100%;font-size:.88rem;min-width:460px}
+th,td{text-align:left;padding:.55rem .8rem;border-bottom:1px solid var(--rule-2);vertical-align:top}
+th{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);
+  background:var(--panel-2);white-space:nowrap}
+td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.tbl-terms table{min-width:520px}
+.tbl-terms td:first-child{white-space:nowrap;font-weight:700}
+
+/* drills: a panel with the blue bar (bauhaus.css .runnote) */
+.drill{background:var(--bh-panel);border-left:10px solid var(--bh-bar);border-radius:0;padding:1.1rem 1.3rem;margin:0 0 1.2rem}
+.drill .q{font-weight:700;font-size:1.15rem;line-height:1.4;color:var(--bh-ink);margin:0 0 .8rem;max-width:60ch}
+.drill .hits{font-weight:700;font-size:.72rem;letter-spacing:.2em;text-transform:uppercase;color:var(--bh-muted);margin:0 0 .5rem}
+.drill ul{margin:0 0 .8rem}
+.drill li{font-size:.95rem;margin-bottom:.35rem}
+.drill .honest{color:var(--edge-ink)}
+.drill .ref{font-family:var(--mono);font-size:.74rem;color:var(--ink-3);border-top:1px solid var(--rule-2);padding-top:.55rem;margin:0}
+
+/* links out */
+.links{display:grid;grid-template-columns:minmax(0,1fr);border:1px solid var(--rule);border-radius:0;background:var(--panel);
+  margin:0 0 1.6rem}
+.links a.res{display:block;padding:.8rem 1rem;border-bottom:1px solid var(--rule-2);text-decoration:none;color:var(--bh-ink)}
+.links a.res:last-child{border-bottom:0}
+.res .t{display:block;font-weight:700;font-size:.98rem;margin-bottom:3px;color:var(--bh-ink)}
+.res .m{display:block;font-family:var(--mono);font-size:.7rem;color:var(--ink-3)}
+.links a.res:hover,.links a.res:hover .t,.links a.res:hover .m{background:var(--bh-yellow);color:var(--bh-on-yellow)}
+.res .badge{font-family:var(--mono);font-size:.6rem;font-weight:400;letter-spacing:.13em;text-transform:uppercase;padding:2px 6px;
+  border-radius:0;margin-right:8px;background:var(--panel-2);color:var(--ink-3)}
+.b-src{background:var(--level-soft);color:var(--level)}
+.b-vid{background:var(--edge-soft);color:var(--edge-ink)}
+.b-book,.b-lab{background:var(--key-soft);color:var(--key)}
+.b-doc{background:var(--struct-soft);color:var(--struct-ink)}
+
+footer{border-top:2px solid var(--bh-heavy);padding-block:26px 70px;font-family:var(--mono);font-size:.74rem;line-height:1.8;
+  color:var(--bh-muted)}
+footer a{color:var(--bh-muted)}
+:focus-visible{outline:3px solid var(--bh-yellow);outline-offset:2px}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:900px){
+  .masthead::after{display:none}
+}
+@media (max-width:700px){
+  .kicker{margin-bottom:28px}
+  figure svg{min-width:640px}   /* readable figure, scrolls sideways in its box */
+}
+@media (min-width:1000px){
+  .body-grid{grid-template-columns:200px minmax(0,1fr);gap:56px}
+  .rail{margin:0}
+  .rail-inner{position:sticky;top:28px;font-size:.88rem}
+  main{grid-column:2}
+  .links{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .links a.res{border-right:1px solid var(--rule-2)}
+}

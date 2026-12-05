@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Only One Runtime</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: Only One Runtime -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 02 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>Only One Runtime</h1>
+  <p class="thesis">containerd&rsquo;s implementation of the checkpoint CRI call is <strong>34 lines long and returns <code>Unimplemented</code></strong>. That single fact rules out <code>kind</code>, and every containerd-based cluster, from this feature entirely. On the runtime that does implement it, the call still failed twice here before it worked: once because CRI-O ships CRIU support <em>off</em>, and once because its default OCI runtime is built without checkpoint support at all. This chapter walks the chain and shows the exact error at each refusal.</p>
+  <p class="provenance">measured on Kubernetes v1.36.4 · CRI-O 1.36.5 · CRIU 4.2.1 · runc 1.5.1 · crun 1.29.1<br>Ubuntu 24.04.5 aarch64, kernel 6.8.0-139-generic<br>mode A: every error below was produced on the lab; source quotes carry file and line</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The chain</a>
+    <a href="#s2">02 &nbsp;What crosses the CRI</a>
+    <a href="#s3">03 &nbsp;containerd: no</a>
+    <a href="#s4">04 &nbsp;Refusal: CRIU off</a>
+    <a href="#s5">05 &nbsp;Refusal: wrong runtime</a>
+    <a href="#s6">06 &nbsp;CRIU is not packaged</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>Four components, four ways to be told no</h2>
+<p>A checkpoint request passes through the kubelet, the CRI, the container runtime, the OCI runtime and finally CRIU. Each link can refuse, and each refuses differently.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 330" role="img" aria-label="The checkpoint chain from kubelet through CRI to CRI-O, the OCI runtime and CRIU, with the four distinct refusal points and the error text each produces">
+  <defs><marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="b1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--archive)"/></marker></defs>
+
+  <rect x="16" y="52" width="128" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="80" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">kubelet</text>
+  <text x="80" y="94" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">gate + RBAC</text>
+
+  <line x1="148" y1="78" x2="184" y2="78" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <rect x="188" y="52" width="128" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="252" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">CRI</text>
+  <text x="252" y="94" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">3 fields only</text>
+
+  <line x1="320" y1="78" x2="356" y2="78" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <rect x="360" y="52" width="128" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="424" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">CRI-O</text>
+  <text x="424" y="94" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">criu support flag</text>
+
+  <line x1="492" y1="78" x2="528" y2="78" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <rect x="532" y="52" width="128" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="596" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">OCI runtime</text>
+  <text x="596" y="94" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">runc or crun</text>
+
+  <line x1="664" y1="78" x2="700" y2="78" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <rect x="704" y="52" width="128" height="52" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="768" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">CRIU</text>
+  <text x="768" y="94" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">does the dump</text>
+
+  <line x1="80" y1="112" x2="80" y2="146" stroke="var(--archive)" stroke-width="1.8" marker-end="url(#b1a)"/>
+  <rect x="16" y="150" width="188" height="58" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.2"/>
+  <text x="26" y="170" font-size="10" font-family="var(--mono)" fill="var(--archive)" font-weight="600">gate off (&lt;1.30)</text>
+  <text x="26" y="188" font-size="10" font-family="var(--mono)" fill="var(--ink)">route not registered</text>
+  <text x="26" y="202" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">404, not 403</text>
+
+  <line x1="252" y1="112" x2="252" y2="226" stroke="var(--archive)" stroke-width="1.8" marker-end="url(#b1a)"/>
+  <rect x="216" y="230" width="216" height="58" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.2"/>
+  <text x="226" y="250" font-size="10" font-family="var(--mono)" fill="var(--archive)" font-weight="600">containerd</text>
+  <text x="226" y="268" font-size="10" font-family="var(--mono)" fill="var(--ink)">codes.Unimplemented</text>
+  <text x="226" y="282" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">no configuration helps</text>
+
+  <line x1="424" y1="112" x2="424" y2="146" stroke="var(--archive)" stroke-width="1.8" marker-end="url(#b1a)"/>
+  <rect x="444" y="150" width="216" height="58" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.2"/>
+  <text x="454" y="170" font-size="10" font-family="var(--mono)" fill="var(--archive)" font-weight="600">enable_criu_support=false</text>
+  <text x="454" y="188" font-size="10" font-family="var(--mono)" fill="var(--ink)">"checkpoint/restore</text>
+  <text x="454" y="202" font-size="10" font-family="var(--mono)" fill="var(--ink)">support not available"</text>
+
+  <line x1="596" y1="112" x2="596" y2="226" stroke="var(--archive)" stroke-width="1.8" marker-end="url(#b1a)"/>
+  <rect x="452" y="230" width="404" height="58" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.2"/>
+  <text x="462" y="250" font-size="10" font-family="var(--mono)" fill="var(--archive)" font-weight="600">default runtime is crun (no checkpoint command)</text>
+  <text x="462" y="268" font-size="10" font-family="var(--mono)" fill="var(--ink)">"configured runtime does not support checkpoint/restore"</text>
+  <text x="462" y="282" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">HTTP 500: measured on this lab</text>
+
+  <text x="16" y="316" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">three of these four were hit while building this set; only the first was avoided, because the lab runs 1.36</text>
+</svg>
+</div>
+<figcaption><b>Each refusal has a different shape.</b> A missing gate gives you no route at all. containerd answers the call and declines it. CRI-O declines before reaching the runtime. The runtime declines before reaching CRIU. Knowing which error belongs to which link is most of the debugging.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>What actually crosses the <span class="keep-case">CRI</span></h2>
+<p>The entire contract between kubelet and runtime is three fields.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>k8s@release-1.36 · staging/src/k8s.io/cri-api/.../v1/api.proto</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>message CheckpointContainerRequest {
+    string container_id = 1;   // ID of the container to be checkpointed.
+    string location     = 2;   // Location of the checkpoint archive used for export
+    int64  timeout      = 3;   // Timeout in seconds; 0 = CRI default
+}</pre>
+</div>
+
+<p>And CRI-O&rsquo;s internal options object is three fields as well:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-o@main · internal/lib/checkpoint.go:24</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>type ContainerCheckpointOptions struct {
+	// Keep tells the API to not delete checkpoint artifacts
+	Keep bool
+	// KeepRunning tells the API to keep the container running
+	// after writing the checkpoint to disk
+	KeepRunning bool
+	// TargetFile tells the API to read (or write) the checkpoint image
+	// from (or to) the filename set in TargetFile
+	TargetFile string
+}</pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: no CRIU option can be passed</span>
+  <p>There is no field, anywhere in this chain, for CRIU flags. Not in the CRI message, not in CRI-O&rsquo;s options. That is why chapter 04&rsquo;s TCP result is a hard limit rather than a tuning problem: CRIU asks for <code>--tcp-established</code>, and the Kubernetes path has no way to give it one.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>containerd answers the call and declines it</h2>
+<p>This is the fact that determines whether you can try this at all, and it is worth reading in full because the whole file is short.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>containerd@main · internal/cri/server/container_checkpoint.go: the entire implementation</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (c *criService) CheckpointContainer(ctx context.Context, r *runtime.CheckpointContainerRequest) (res *runtime.CheckpointContainerResponse, err error) {
+	// The next line is just needed to make the linter happy.
+	containerCheckpointTimer.WithValues("no-runtime").UpdateSince(time.Now())
+	<b>return nil, status.Errorf(codes.Unimplemented, "method CheckpointContainer not implemented")</b>
+}</pre>
+  <div class="cmd">curl -s https://raw.githubusercontent.com/containerd/containerd/main/internal/cri/server/container_checkpoint.go | wc -l   # 34</div>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: this rules out kind, and most clusters</span>
+  <p>containerd is the default runtime for <code>kind</code>, for most managed Kubernetes offerings, and for most self-managed clusters. On all of them the kubelet checkpoint endpoint exists, passes authorization, and then fails at the runtime with <code>Unimplemented</code>. No configuration changes this.</p>
+  <p>A secondary source read during this research asserted that container-level checkpoint support &ldquo;is already available&rdquo; in containerd. The file above is the whole implementation on <code>main</code>. <strong>Check the runtime before planning around this feature.</strong></p>
+</div>
+
+<p>CRI-O&rsquo;s implementation, by contrast, is real, and its first act is to check whether support was switched on:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-o@main · server/container_checkpoint.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (s *Server) CheckpointContainer(ctx context.Context, req *types.CheckpointContainerRequest) (*types.CheckpointContainerResponse, error) {
+	if !s.config.CheckpointContainerEnabled() {
+		return nil, errors.New(<b>"checkpoint/restore support not available"</b>)
+	}
+	...</pre>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>Refusal one: <span class="keep-case">CRI-O</span> ships <span class="keep-case">CRIU</span> support off</h2>
+<p>Installing CRIU on the node is not enough. CRI-O has its own switch, and it defaults to false.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>crio --help on the lab node</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>--enable-criu-support    Enable CRIU integration, requires that the criu binary is
+                         available in $PATH. <b>(default: false)</b>  [$CONTAINER_ENABLE_CRIU_SUPPORT]</pre>
+</div>
+
+<p>Switching it on is a drop-in file and a restart. The journal confirms it took:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>/etc/crio/crio.conf.d/10-criu.conf, then journalctl -u crio</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>[crio.runtime]
+enable_criu_support = true
+default_runtime = "runc"
+
+<i>crio: "Updating config from drop-in file: /etc/crio/crio.conf.d/10-criu.conf"</i>
+<i>crio: "<b>Checkpoint/restore support enabled</b>"</i></pre>
+</div>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>Refusal two: the default <span class="keep-case">OCI</span> runtime cannot checkpoint</h2>
+<p>With the gate on, RBAC granted and CRIU installed, the call still failed, with an error that points at the OCI runtime.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>checkpoint attempt with CRI-O&rsquo;s default runtime</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>checkpointing of default/counter/app failed (rpc error: code = Unknown desc =
+failed to checkpoint container 2bf13488d06c...: <b>configured runtime does not support checkpoint/restore</b>)
+
+HTTP 500</pre>
+</div>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-o@main · internal/oci/runtime_oci.go:1928</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (r *runtimeOCI) checkpointRestoreSupported(runtimePath string) error {
+	if err := criu.CheckForCriu(criu.PodCriuVersion); err != nil {
+		return fmt.Errorf("check for CRIU %w", err)
+	}
+
+	if !crutils.CRRuntimeSupportsCheckpointRestore(runtimePath) {
+		return errors.New(<b>"configured runtime does not support checkpoint/restore"</b>)
+	}
+
+	return nil
+}</pre>
+</div>
+
+<p>That second check probes the OCI runtime binary. The CRI-O static bundle ships two, and defaults to the one that fails the probe:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>asking each bundled runtime directly</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>$ /usr/libexec/crio/crun checkpoint --help
+<i>unknown command checkpoint</i>                        crun version <b>1.29.1</b>
+
+$ /usr/libexec/crio/runc checkpoint --help
+NAME:
+   <b>runc checkpoint - checkpoint a running container</b>       runc version <b>1.5.1</b>
+
+$ sudo crio config | grep default_runtime
+default_runtime = "<i>crun</i>"                             &lt;- the shipped default</pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the default is the one that cannot</span>
+  <p>crun <em>can</em> support checkpointing when built against libcriu; the binary in this bundle was not. Since CRI-O defaults to crun, a stock install fails even with everything else correct. Setting <code>default_runtime = "runc"</code> is what made the call succeed.</p>
+  <p>The error text blames &ldquo;the configured runtime&rdquo;, which is accurate but easy to misread as CRI-O itself. It means the <em>OCI</em> runtime: the binary CRI-O shells out to.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>And <span class="keep-case">CRIU</span> may not be installable at all</h2>
+<p>Before any of the above, CRIU has to exist on the node. On this platform it could not be installed from the distribution.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>Ubuntu 24.04.5 LTS, aarch64, universe enabled</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>$ apt-cache policy criu
+criu:
+  Installed: (none)
+  <b>Candidate: (none)</b>
+
+$ apt-cache search criu
+golang-github-checkpoint-restore-go-criu-dev - CRIU bindings for Golang
+<i>(no criu binary package)</i></pre>
+</div>
+
+<p>CRIU 4.2.1 was therefore built from source for this lab. Two dependencies beyond the documented list were required (<code>uuid-dev</code> and <code>libaio-dev</code>) and <code>make install</code> fails at man-page generation without <code>asciidoc</code>, so the binary is installed directly. The set README carries the exact sequence.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>the built binary, verified</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>$ sudo criu --version
+Version: <b>4.2.1</b>
+
+$ sudo criu check
+<b>Looks good.</b>
+
+$ sudo criu check --all
+Warn (criu/cr-check.c:824): <i>Dirty tracking is OFF. Memory snapshot will not work.</i>
+Warn (criu/cr-check.c:1259): Do not have API to map vDSO - will use mremap() to restore vDSO
+Warn (criu/cr-check.c:1179): CRIU built without CONFIG_COMPAT - can't C/R compatible tasks
+Looks good but some kernel features are missing</pre>
+</div>
+
+<div class="note">
+  <span class="lab">Keep the dirty-tracking warning for chapter 06</span>
+  <p><code>criu check</code> passes, and everything in this set works. But <em>dirty page tracking is off</em> on this kernel, which is precisely the mechanism iterative pre-copy migration depends on. Nothing in the upstream Kubernetes path uses it, which is part of why upstream checkpointing is not live migration.</p>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<div class="links">
+  <a class="res" href="https://github.com/containerd/containerd/blob/main/internal/cri/server/container_checkpoint.go"><span class="t"><span class="badge b-src">primary</span>containerd: container_checkpoint.go</span><span class="m">the 34-line stub quoted in §03; check it before planning</span></a>
+  <a class="res" href="https://github.com/cri-o/cri-o/blob/main/server/container_checkpoint.go"><span class="t"><span class="badge b-src">primary</span>CRI-O: container_checkpoint.go</span><span class="m">the working implementation</span></a>
+  <a class="res" href="https://github.com/cri-o/cri-o/blob/main/internal/oci/runtime_oci.go"><span class="t"><span class="badge b-src">primary</span>CRI-O: runtime_oci.go</span><span class="m">where the OCI-runtime support probe lives (§05)</span></a>
+  <a class="res" href="https://github.com/kubernetes/kubernetes/blob/master/staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto"><span class="t"><span class="badge b-src">primary</span>cri-api: api.proto</span><span class="m">the three-field request in §02</span></a>
+  <a class="res" href="https://criu.org/Installation"><span class="t"><span class="badge b-src">primary</span>CRIU: Installation</span><span class="m">the build path §06 had to take</span></a>
+  <a class="res" href="https://github.com/checkpoint-restore/criu"><span class="t"><span class="badge b-src">primary</span>CRIU source</span><span class="m">v4.2.1 is what this set used</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> containerd returning <code>Unimplemented</code>; the three-field CRI message; CRI-O&rsquo;s three-field options struct; <code>--enable-criu-support</code> defaulting to false; crun-without-libcriu answering <code>unknown command checkpoint</code>; the exact error strings.</li>
+<li><strong>Run-specific:</strong> the version numbers, the container ID in the error, and whether <em>your</em> crun build has checkpoint support: that is a build-time choice.</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>containerd was not run.</strong> Its refusal is read from source (rung 2). No containerd cluster was stood up to observe the <code>Unimplemented</code> error in situ.</li>
+<li><strong>A crun built with libcriu.</strong> Only the bundle&rsquo;s build was tested. A distribution crun with checkpoint support would likely pass the probe; that was not confirmed.</li>
+<li><strong>The pre-1.30 gate-off case.</strong> The lab runs 1.36, so the &ldquo;route not registered&rdquo; refusal in the figure is inferred from the route-registration source, not observed.</li>
+<li><strong>Other CRI implementations.</strong> Only containerd and CRI-O were examined.</li>
+</ul>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">A team wants to use forensic checkpointing. Their clusters run containerd. What do you tell them?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>It cannot work: containerd&rsquo;s CRI implementation returns <code>Unimplemented</code></li>
+    <li>The whole file is 34 lines; there is no flag or config that enables it</li>
+    <li>The kubelet endpoint will still exist and still pass authorization, so the failure appears late</li>
+    <li>CRI-O is the runtime that implements it today</li>
+    <li class="honest">The honest half: containerd supports checkpointing through its <em>own</em> API; what is missing is the CRI plumbing the kubelet uses. So &ldquo;containerd can checkpoint&rdquo; and &ldquo;Kubernetes can checkpoint on containerd&rdquo; are different claims</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">You get <code>configured runtime does not support checkpoint/restore</code>. Where do you look?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Not CRI-O: the <em>OCI</em> runtime it shells out to</li>
+    <li>Probe it directly: <code>runc checkpoint --help</code> versus <code>crun checkpoint --help</code></li>
+    <li>CRI-O&rsquo;s bundle defaults to crun, whose shipped build answers <code>unknown command checkpoint</code></li>
+    <li>Fix is <code>default_runtime = "runc"</code></li>
+    <li class="honest">The honest half: the same function also checks for CRIU itself, so this error can equally mean CRIU is missing or too old: read which of the two branches fired</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">Why can you not pass CRIU options (say <code>--tcp-established</code>) through the kubelet API?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The CRI request carries only container ID, location and timeout</li>
+    <li>CRI-O&rsquo;s options struct carries only Keep, KeepRunning and TargetFile</li>
+    <li>There is no field anywhere in the chain to hold a CRIU flag</li>
+    <li class="honest">The honest half: this is a deliberate narrowing for the forensic use case, but it means whole classes of workload cannot be checkpointed through Kubernetes even though CRIU itself could handle them</li>
+  </ul>
+  <p class="ref">check against §02</p>
+</div>
+
+<div class="drill">
+  <p class="q">You install CRIU on every node and nothing changes. What did you miss?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>CRI-O gates CRIU behind <code>--enable-criu-support</code>, default false</li>
+    <li>Even then the default OCI runtime may not support it</li>
+    <li>Confirm with the journal line &ldquo;Checkpoint/restore support enabled&rdquo;</li>
+    <li class="honest">The honest half: on some platforms CRIU is not packaged at all: Ubuntu 24.04 arm64 has no <code>criu</code> candidate, so &ldquo;install CRIU&rdquo; may itself mean building from source</li>
+  </ul>
+  <p class="ref">check against §04 and §06</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 02 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  Evidence trail: <code>demos/README.md</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

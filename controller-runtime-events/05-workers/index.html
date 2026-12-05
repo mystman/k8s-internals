@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forget Is Not Delete</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: Forget Is Not Delete -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Event-Driven Machine &nbsp;·&nbsp; Chapter 05 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>Forget Is Not Delete</h1>
+  <p class="thesis">Call <code>Forget</code> and skip <code>Done</code>, and the object stops reconciling <strong>permanently</strong>, measured here as 100 further change events producing a queue length of zero and a <code>Get</code> that never returns. No error, no log line, no metric moves. Separately: a reconciler that keeps failing reaches the retry ceiling at failure <strong>#19</strong>, after which every attempt is <strong>16 minutes 40 seconds</strong> apart. Both facts come from two functions whose names suggest they do the same thing.</p>
+  <p class="provenance">measured on go1.27.1 darwin/arm64 (Apple silicon)<br>client-go v0.37.0 &nbsp;·&nbsp; controller-runtime v0.25.0 &nbsp;·&nbsp; Kubernetes v1.37.0 baseline<br>mode A: backoff curve read off the real rate limiter; stall reproduced with a timed <code>Get</code></p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The loop as written</a>
+    <a href="#s2">02 &nbsp;The four-way switch</a>
+    <a href="#s3">03 &nbsp;The retry curve</a>
+    <a href="#s4">04 &nbsp;What Forget touches</a>
+    <a href="#s5">05 &nbsp;The silent stall</a>
+    <a href="#s6">06 &nbsp;Further reading</a>
+    <a href="#s7">07 &nbsp;Closing note</a>
+    <a href="#s8">08 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>The loop as it is written today</h2>
+<p>The shape most tutorials teach is: <code>Get</code>, reconcile, then <code>Forget</code>+<code>Done</code> on success or <code>AddRateLimited</code>+<code>Done</code> on failure. The semantics are right. The spelling in current controller-runtime differs in three ways that matter.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>controller-runtime v0.25.0 · pkg/internal/controller/controller.go:422</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (c *Controller[request]) processNextWorkItem(ctx context.Context) bool {
+	obj, priority, shutdown := <b>c.Queue.GetWithPriority()</b>
+	if shutdown {
+		return false
+	}
+
+	// We call Done here so the workqueue knows we have finished
+	// processing this item. ...
+	<b>defer c.Queue.Done(obj)</b>
+
+	ctrlmetrics.ActiveWorkers.WithLabelValues(c.Name).Add(1)
+	defer ctrlmetrics.ActiveWorkers.WithLabelValues(c.Name).Add(-1)
+
+	c.reconcileHandler(ctx, obj, priority)
+	return true
+}</pre>
+</div>
+
+<ul>
+<li><code>Done</code> is <strong>deferred</strong>, registered before any reconciling happens. It runs on success, on error, and on panic. It is not a branch of the switch.</li>
+<li>The queue is a <strong>priority queue</strong>: <code>GetWithPriority</code>, not <code>Get</code>. <code>UsePriorityQueue</code> defaults to <code>true</code>.</li>
+<li>There is a <strong><code>TerminalError</code></strong> path that suppresses the retry entirely, which the classic shape has no equivalent for.</li>
+</ul>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>The four-way switch</h2>
+<p>Everything the controller decides after your <code>Reconcile</code> returns happens in one switch. The asymmetry worth noticing is which arms call <code>Forget</code>.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Reconcile returned</th><th>Queue action</th><th>Forget?</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>error wrapping <code>TerminalError</code></td><td class="num">none</td><td class="num">no</td><td>Retrying cannot fix it; metrics only</td></tr>
+<tr><td>any other error</td><td class="num">AddWithOpts{RateLimited}</td><td class="num"><strong>no</strong></td><td>Preserving the failure count is what grows the backoff</td></tr>
+<tr><td><code>RequeueAfter &gt; 0</code></td><td class="num">AddWithOpts{After}</td><td class="num">yes</td><td>A success: reset backoff, then schedule</td></tr>
+<tr><td>success</td><td class="num">none</td><td class="num">yes</td><td>Next failure starts from 5ms again</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><code>TerminalError</code> is detected with <code>errors.Is</code>, which means it survives wrapping (a practical detail worth confirming).</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/terminal-error · the exact test reconcileHandler performs (controller.go:487)</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>plain error                      errors.Is(err, TerminalError(nil)) = false   requeued? true
+TerminalError                    errors.Is(err, TerminalError(nil)) = <b>true</b>    requeued? false
+TerminalError wrapped with %w    errors.Is(err, TerminalError(nil)) = <b>true</b>    requeued? false
+nil                              errors.Is(err, TerminalError(nil)) = false   requeued? false
+
+TerminalError message : terminal error: spec.replicas must be &gt;= 0
+Unwrap()              : spec.replicas must be &gt;= 0</pre>
+  <div class="cmd">go run ./05-workers/demos/terminal-error</div>
+</div>
+
+<div class="note">
+  <span class="lab">One more arm, visible only in logs</span>
+  <p>Returning both a non-nil error <em>and</em> a <code>RequeueAfter</code> is not a fifth case: the error wins, the requeue hint is silently discarded, and the controller logs a warning saying so. If you have ever written <code>return ctrl.Result{RequeueAfter: time.Minute}, err</code> expecting a one-minute retry, you got exponential backoff instead.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The retry curve a failing object actually experiences</h2>
+<p>With the priority queue enabled (the default), the rate limiter is <code>NewTypedItemExponentialFailureRateLimiter(5ms, 1000s)</code>. Reading the delays straight off it:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/backoff · successive When() calls for one key</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>failure             delay       cumulative
+1                     5ms               0s
+2                    10ms               0s
+4                    40ms               0s
+8                   640ms               1s
+10                  2.56s               5s
+12                 10.24s              20s
+14                 40.96s            1m22s
+16               2m43.84s            5m28s
+18              10m55.36s           21m51s
+<b>19                 16m40s           38m31s</b>
+20                 16m40s           55m11s
+22                 16m40s         1h28m31s
+
+first failure hitting the 1000s cap: <b>#19</b></pre>
+  <div class="cmd">go run ./05-workers/demos/backoff</div>
+</div>
+
+<figure><div class="fig-box"><svg viewBox="0 0 880 340" role="img" aria-label="Retry delay doubles from 5 milliseconds and reaches the 1000 second cap at the nineteenth consecutive failure, after which every retry is 16 minutes 40 seconds apart">
+<line x1="104" y1="286.0" x2="842" y2="286.0" stroke="var(--rule)" stroke-width="1"/><text x="94" y="290.0" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">5ms</text><line x1="104" y1="240.3" x2="842" y2="240.3" stroke="var(--rule)" stroke-width="1"/><text x="94" y="244.3" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">50ms</text><line x1="104" y1="194.7" x2="842" y2="194.7" stroke="var(--rule)" stroke-width="1"/><text x="94" y="198.7" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">500ms</text><line x1="104" y1="149.0" x2="842" y2="149.0" stroke="var(--rule)" stroke-width="1"/><text x="94" y="153.0" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">5s</text><line x1="104" y1="103.4" x2="842" y2="103.4" stroke="var(--rule)" stroke-width="1"/><text x="94" y="107.4" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">50s</text><line x1="104" y1="44.0" x2="842" y2="44.0" stroke="var(--rule)" stroke-width="1"/><text x="94" y="48.0" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">16m40s</text>
+<line x1="104" y1="286" x2="842" y2="286" stroke="var(--ink-3)" stroke-width="1"/>
+<rect x="736.6" y="38" width="105.4" height="248.0" fill="var(--edge)" opacity=".08"/>
+<line x1="736.6" y1="38" x2="736.6" y2="286" stroke="var(--edge)" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="728.6" y="30" font-size="11" text-anchor="end" fill="var(--edge)" font-family="var(--mono)">cap reached at failure #19: every retry now 16m40s &#8594;</text>
+<polyline points="104.0,286.0 139.1,272.3 174.3,258.5 209.4,244.8 244.6,231.0 279.7,217.3 314.9,203.5 350.0,189.8 385.1,176.1 420.3,162.3 455.4,148.6 490.6,134.8 525.7,121.1 560.9,107.3 596.0,93.6 631.1,79.9 666.3,66.1 701.4,52.4 736.6,44.0 771.7,44.0 806.9,44.0 842.0,44.0" fill="none" stroke="var(--level)" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="104.0" cy="286.0" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 1: 5ms</title></circle><circle cx="139.1" cy="272.3" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 2: 10ms</title></circle><circle cx="174.3" cy="258.5" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 3: 20ms</title></circle><circle cx="209.4" cy="244.8" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 4: 40ms</title></circle><circle cx="244.6" cy="231.0" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 5: 80ms</title></circle><circle cx="279.7" cy="217.3" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 6: 160ms</title></circle><circle cx="314.9" cy="203.5" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 7: 320ms</title></circle><circle cx="350.0" cy="189.8" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 8: 640ms</title></circle><circle cx="385.1" cy="176.1" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 9: 1.28s</title></circle><circle cx="420.3" cy="162.3" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 10: 2.56s</title></circle><circle cx="455.4" cy="148.6" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 11: 5.12s</title></circle><circle cx="490.6" cy="134.8" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 12: 10.24s</title></circle><circle cx="525.7" cy="121.1" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 13: 20.48s</title></circle><circle cx="560.9" cy="107.3" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 14: 40.96s</title></circle><circle cx="596.0" cy="93.6" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 15: 1m21s</title></circle><circle cx="631.1" cy="79.9" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 16: 2m43s</title></circle><circle cx="666.3" cy="66.1" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 17: 5m27s</title></circle><circle cx="701.4" cy="52.4" r="4.2" fill="var(--level)" stroke="var(--panel)" stroke-width="1.5"><title>failure 18: 10m55s</title></circle><circle cx="736.6" cy="44.0" r="4.2" fill="var(--edge)" stroke="var(--panel)" stroke-width="1.5"><title>failure 19: 16m40s</title></circle><circle cx="771.7" cy="44.0" r="4.2" fill="var(--edge)" stroke="var(--panel)" stroke-width="1.5"><title>failure 20: 16m40s</title></circle><circle cx="806.9" cy="44.0" r="4.2" fill="var(--edge)" stroke="var(--panel)" stroke-width="1.5"><title>failure 21: 16m40s</title></circle><circle cx="842.0" cy="44.0" r="4.2" fill="var(--edge)" stroke="var(--panel)" stroke-width="1.5"><title>failure 22: 16m40s</title></circle><text x="104.0" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">1</text><text x="174.3" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">3</text><text x="244.6" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">5</text><text x="314.9" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">7</text><text x="385.1" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">9</text><text x="455.4" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">11</text><text x="525.7" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">13</text><text x="596.0" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">15</text><text x="666.3" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">17</text><text x="736.6" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">19</text><text x="806.9" y="306" font-size="10" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">21</text>
+<text x="112.0" y="276.0" font-size="11" fill="var(--ink-2)" font-family="var(--mono)">5ms</text>
+<text x="490.6" y="122.8" font-size="11" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)">10.24s</text>
+<text x="104" y="330" font-size="10.5" fill="var(--ink-3)" font-family="var(--mono)">consecutive failures for one key  &#183;  log scale  &#183;  NewTypedItemExponentialFailureRateLimiter(5ms, 1000s)</text>
+<text x="94" y="28" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">delay</text>
+</svg></div><figcaption><b>Fast to the ceiling, slow once there.</b> Points double until they reach the cap; after that they stay on it. The shaded region is where a broken object lives: 19 failures to get there, then 16m40s between every subsequent attempt, forever, until one reconcile succeeds and calls <code>Forget</code>.</figcaption></figure>
+
+<div class="finding">
+  <span class="lab">Finding: the operational consequence</span>
+  <p>Reaching the ceiling is <strong>fast</strong>: nineteen consecutive failures, and the whole journey takes well under an hour of wall-clock time. Staying there is <strong>slow</strong>: once capped, a broken object is retried every 16 minutes 40 seconds, indefinitely.</p>
+  <p>So if a dependency is down for twenty minutes and then recovers, the objects that were failing throughout do not recover promptly with it: each waits out up to a further 16m40s before anyone tries again. The controller looks wedged long after the actual fault is gone.</p>
+  <p>The reset is <code>Forget</code>, and it is total: measured at <strong>16m40s before, 5ms after</strong>. Any successful reconcile for that key returns it to the bottom of the curve.</p>
+</div>
+
+<div class="note">
+  <span class="lab">The other default</span>
+  <p>With the priority queue disabled you get <code>DefaultTypedControllerRateLimiter</code>, which is the <em>maximum</em> of the same per-item exponential curve and an overall token bucket (10 qps, 100 burst). Measured, its first six delays are identical (5ms, 10ms, 20ms, 40ms, 80ms, 160ms) because the bucket has burst left; the bucket only asserts itself once a controller is failing across many keys at once.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>What Forget actually touches</h2>
+<p>The name is the problem. <code>Forget</code> sounds like removal. The doc comment is explicit that it is not.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · util/workqueue/rate_limiting_queue.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// Forget indicates that an item is finished being retried.  Doesn't matter whether it's for perm failing
+// or for success, we'll stop the rate limiter from tracking it.  <b>This only clears the `rateLimiter`, you
+// still have to call `Done` on the queue.</b>
+Forget(item T)</pre>
+</div>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/forget-vs-done · part 1</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>1. Forget() does not remove anything from the queue
+   after Add("a")            Len()=1
+   after Forget("a")         Len()=<b>1</b>   &lt;- still queued
+   after Get()+Done()        Len()=0</pre>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 254" role="img" aria-label="Forget touches only the rate limiter's failure counter, while Done is the only call that clears the processing set and can re-queue a dirty key">
+  <defs><marker id="e4t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="e4k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--key)"/></marker></defs>
+
+  <rect x="24" y="40" width="150" height="48" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="99" y="70" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">Forget(key)</text>
+
+  <rect x="24" y="160" width="150" height="48" rx="4" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="99" y="190" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">Done(key)</text>
+
+  <line x1="178" y1="64" x2="300" y2="64" stroke="var(--level)" stroke-width="2" marker-end="url(#e4t)"/>
+  <rect x="304" y="40" width="220" height="48" rx="4" fill="var(--panel-2)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="414" y="60" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">rateLimiter failure count</text>
+  <text x="414" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">16m40s &#8594; 5ms (measured)</text>
+
+  <g stroke="var(--rule)" stroke-width="1.5" stroke-dasharray="4 4">
+    <line x1="178" y1="80" x2="300" y2="126"/><line x1="178" y1="86" x2="300" y2="186"/>
+  </g>
+  <text x="240" y="118" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">does not touch</text>
+
+  <line x1="178" y1="176" x2="300" y2="130" stroke="var(--key)" stroke-width="2" marker-end="url(#e4k)"/>
+  <line x1="178" y1="190" x2="300" y2="190" stroke="var(--key)" stroke-width="2" marker-end="url(#e4k)"/>
+
+  <rect x="304" y="108" width="220" height="48" rx="4" fill="var(--panel-2)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="414" y="128" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">processing set</text>
+  <text x="414" y="146" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">remove the key</text>
+
+  <rect x="304" y="166" width="220" height="48" rx="4" fill="var(--panel-2)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="414" y="186" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">queue</text>
+  <text x="414" y="204" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">re-push if still dirty</text>
+
+  <text x="560" y="62" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">affects only <tspan fill="var(--ink)" font-weight="600">how long</tspan> the next</text>
+  <text x="560" y="80" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">retry waits</text>
+  <text x="560" y="152" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">affects <tspan fill="var(--ink)" font-weight="600">whether there is</tspan></text>
+  <text x="560" y="170" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">a next retry at all</text>
+
+  <text x="24" y="240" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">this is why Done is deferred and unconditional, while Forget is called on only two of the four switch arms</text>
+</svg>
+</div>
+<figcaption><b>They act on different structures entirely.</b> <code>Forget</code> reaches one counter. <code>Done</code> reaches the two sets from chapter 04, and is the only call that can return a key to the queue. Neither substitutes for the other, and only one of them is safe to omit.</figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>The silent stall</h2>
+<p>The failure mode follows directly. <code>Get</code> puts the key in <code>processing</code>. Only <code>Done</code> takes it out. Miss it, and every future event for that object lands in <code>dirty</code> and stays there, because, as chapter 04 measured, an add for a key that is currently processing is forbidden from touching the queue.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/forget-vs-done · parts 2 and 3</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>2. CORRECT: Get -&gt; Forget -&gt; Done. The key can be processed again.
+   re-added and retrieved: "obj"  &lt;- healthy
+
+3. BUG: Get -&gt; Forget, but Done() is never called.
+   100 further Add("obj") calls, then Len()=<b>0</b>
+   <i>Get() timed out after 500ms: the key is NEVER returned again</i>
+   =&gt; this object has silently stopped reconciling. No error. No log.</pre>
+  <div class="cmd">go run ./05-workers/demos/forget-vs-done</div>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 262" role="img" aria-label="With Done never called the key remains in the processing set forever, so one hundred subsequent adds accumulate in dirty, the queue stays empty, and no worker ever retrieves the key again">
+  <defs><marker id="e5e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker>
+  <marker id="e5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+
+  <g stroke="var(--edge)" stroke-width="1.6">
+    <line x1="32" y1="54" x2="32" y2="86"/><line x1="46" y1="54" x2="46" y2="86"/><line x1="60" y1="54" x2="60" y2="86"/>
+    <line x1="74" y1="54" x2="74" y2="86"/><line x1="88" y1="54" x2="88" y2="86"/><line x1="102" y1="54" x2="102" y2="86"/>
+    <line x1="116" y1="54" x2="116" y2="86"/><line x1="130" y1="54" x2="130" y2="86"/>
+  </g>
+  <text x="81" y="44" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">100 &#215; Add(&quot;obj&quot;)</text>
+  <line x1="146" y1="70" x2="222" y2="70" stroke="var(--edge)" stroke-width="2" marker-end="url(#e5e)"/>
+
+  <rect x="226" y="44" width="186" height="52" rx="4" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="319" y="66" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">dirty</text>
+  <text x="319" y="84" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">{ obj }</text>
+
+  <line x1="416" y1="70" x2="486" y2="70" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="486" y1="60" x2="486" y2="80" stroke="var(--edge)" stroke-width="3"/>
+  <line x1="478" y1="61" x2="494" y2="79" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="494" y1="61" x2="478" y2="79" stroke="var(--edge)" stroke-width="2"/>
+  <text x="506" y="66" font-size="11" font-family="var(--mono)" fill="var(--edge)">blocked: key is in processing</text>
+  <text x="506" y="84" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">Add() refuses to push</text>
+
+  <rect x="226" y="128" width="186" height="52" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="319" y="150" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">processing</text>
+  <text x="319" y="168" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">{ obj }, forever</text>
+  <path d="M319 124 L319 100" fill="none" stroke="var(--ink-3)" stroke-width="1.2" stroke-dasharray="3 3"/>
+
+  <rect x="600" y="128" width="186" height="52" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="693" y="150" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">queue</text>
+  <text x="693" y="168" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">Len() = 0</text>
+
+  <path d="M416 154 L594 154" fill="none" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="505" y="146" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">only Done() crosses here</text>
+  <line x1="505" y1="162" x2="505" y2="180" stroke="var(--warn)" stroke-width="3"/>
+  <line x1="496" y1="163" x2="514" y2="179" stroke="var(--warn)" stroke-width="2.2"/>
+  <line x1="514" y1="163" x2="496" y2="179" stroke="var(--warn)" stroke-width="2.2"/>
+  <text x="505" y="196" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--warn)">never called</text>
+
+  <line x1="600" y1="212" x2="786" y2="212" stroke="var(--rule)" stroke-width="1"/>
+  <text x="693" y="232" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">Get() blocks indefinitely</text>
+
+  <text x="24" y="248" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">queue depth 0, no errors, no failing reconciles: every health signal reads normal while this object is dead</text>
+</svg>
+</div>
+<figcaption><b>Every observable says healthy.</b> Depth is zero, no reconcile is failing, no error is logged, and the rate limiter is not tracking anything. The only symptom is that one object stops converging, which surfaces as a user report.</figcaption>
+</figure>
+
+<div class="finding">
+  <span class="lab">Finding: why <code>defer</code> is the whole defence</span>
+  <p>This is precisely why controller-runtime registers <code>defer c.Queue.Done(obj)</code> immediately after <code>Get</code>, before any work happens. An early <code>return</code> added to a reconcile path years later cannot skip it, and neither can a panic. The symmetrical mistake (calling <code>Done</code> and forgetting <code>Forget</code>) is far more benign: the rate limiter tracks that key's failures forever, which wastes memory and inflates later backoff, but the object keeps reconciling.</p>
+  <p>One of these two omissions is a memory leak. The other is an object that silently leaves the control loop. They are not symmetric, and only one of them is protected by the language.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>Further reading</h2>
+<p>All links returned HTTP 200 on 2026-09-11 unless noted.</p>
+
+<div class="links">
+  <a class="res" href="https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/reconcile"><span class="t"><span class="badge b-src">godoc</span>controller-runtime · pkg/reconcile</span><span class="m">pkg.go.dev · Result, TerminalError, and the Requeue semantics</span></a>
+  <a class="res" href="https://pkg.go.dev/k8s.io/client-go/util/workqueue"><span class="t"><span class="badge b-src">godoc</span>client-go · util/workqueue</span><span class="m">pkg.go.dev · the Forget doc comment quoted in §04</span></a>
+  <a class="res" href="https://github.com/kubernetes/community/blob/master/contributors/devel/sig-api-machinery/controllers.md"><span class="t"><span class="badge b-src">primary</span>Writing Controllers</span><span class="m">&ldquo;Percolate errors to the top level for consistent re-queuing&rdquo;</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/controller-client-go.md"><span class="t"><span class="badge b-src">primary</span>client-go controller interaction</span><span class="m">the classic Get/Forget/Done loop this chapter compares against</span></a>
+  <a class="res" href="https://book.kubebuilder.io/cronjob-tutorial/controller-overview"><span class="t"><span class="badge b-book">book</span>Kubebuilder Book · What&rsquo;s in a controller?</span><span class="m">&ldquo;returns whether or not to try again&rdquo;, the Result contract</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2026/07/29/controller-runtime-cache-explained/"><span class="t"><span class="badge b-src">article</span>How the controller-runtime Cache Actually Works</span><span class="m">kubernetes.io · 2026-07-29 · workers, queue and Reconcile in context</span></a>
+  <a class="res" href="https://render.com/blog/kubernetes-informers"><span class="t"><span class="badge b-src">article</span>Kubernetes Informers are so easy&hellip; to misuse!</span><span class="m">Render · production failure modes adjacent to this chapter&rsquo;s</span></a>
+  <a class="res" href="https://www.oreilly.com/library/view/programming-kubernetes/9781492047094/"><span class="t"><span class="badge b-book">book</span>Programming Kubernetes</span><span class="m">Hausenblas &amp; Schimanski · worker loops and retry handling <em>(publisher blocks automated requests; not machine-verified)</em></span></a>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> the backoff doubling from 5&nbsp;ms; the cap first reached at failure <strong>#19</strong>; <code>Forget</code> resetting the delay to 5&nbsp;ms; <code>Len()</code> unchanged by <code>Forget</code>; the stall in part 3. All are deterministic arithmetic or set operations with no timing dependence.</li>
+<li><strong>Run-specific:</strong> only the 500&nbsp;ms timeout used to demonstrate the stall: the stall itself is permanent, and the timeout is just how long the demo is willing to wait before declaring it.</li>
+</ul>
+<h3>Traps this chapter had to avoid</h3>
+<ul>
+<li><strong>A demo that hangs instead of reporting.</strong> Part 3 deliberately creates a queue from which <code>Get</code> never returns. Calling <code>Get</code> directly would hang the program forever and look like a broken demo. It is wrapped in a goroutine with a timeout so the stall is <em>reported</em>.</li>
+<li><strong>Reading the wrong rate limiter.</strong> controller-runtime picks a different default depending on <code>UsePriorityQueue</code>. Measuring <code>DefaultTypedControllerRateLimiter</code> and presenting it as &ldquo;the default&rdquo; would be wrong for a stock controller, which uses the plain exponential limiter. Both are measured in §03.</li>
+<li><strong>Assuming <code>TerminalError</code> breaks under wrapping.</strong> It is detected with <code>errors.Is</code>, so <code>%w</code> is safe (worth testing, since the opposite would be a common and silent bug).</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>The priority queue's ordering behaviour.</strong> <code>GetWithPriority</code>, <code>AddWithOpts</code> and the priority semantics were read in source but not exercised; §03 measures the rate limiter controller-runtime pairs with it, not the queue itself.</li>
+<li><strong>End-to-end through a manager.</strong> No <code>Manager</code>, <code>Controller</code> or envtest was started. The switch in §02 is quoted from source (rung 2); only the <code>TerminalError</code> predicate inside it was executed.</li>
+<li><strong>Metrics.</strong> <code>ReconcileTotal</code>, <code>ReconcileErrors</code>, <code>TerminalReconcileErrors</code> and <code>ActiveWorkers</code> appear in the quoted code; none were registered or observed.</li>
+<li><strong>Panic behaviour.</strong> The claim that deferred <code>Done</code> also runs on panic follows from Go semantics and <code>RecoverPanic</code> exists as an option, but no panicking reconciler was run here.</li>
+</ul>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">What is the difference between <code>Forget</code> and <code>Done</code>, and which one is safe to forget?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li><code>Forget</code> clears only the rate limiter's failure count: it does not dequeue and does not mark work complete</li>
+    <li><code>Done</code> removes the key from <code>processing</code> and re-queues it if still dirty</li>
+    <li>Missing <code>Done</code> is fatal: measured as 100 adds, <code>Len()==0</code>, <code>Get</code> never returns</li>
+    <li>Missing <code>Forget</code> is a leak: failures tracked forever, later backoff inflated, but the object keeps reconciling</li>
+    <li class="honest">The honest half: they are not symmetric, which is exactly why controller-runtime defers <code>Done</code> unconditionally and calls <code>Forget</code> on only two of four arms</li>
+  </ul>
+  <p class="ref">check against §04 and §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">A dependency was down for 20 minutes. It is back, but your controller still is not converging objects. Nothing is erroring now. Explain, with numbers.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Consecutive failures drove each key up the exponential curve, 5 ms doubling</li>
+    <li>The 1000 s cap is reached at failure #19, comfortably inside a 20-minute outage</li>
+    <li>Each affected key now waits up to 16m40s before its next attempt</li>
+    <li>Only a successful reconcile calls <code>Forget</code> and resets it to 5 ms</li>
+    <li class="honest">The honest half: this is working as designed: the backoff is what stopped you hammering a dead dependency. If recovery time matters more than protection, that is an argument for a custom rate limiter with a lower ceiling</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">Why does the error arm deliberately <em>not</em> call <code>Forget</code>?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The failure count is what makes the next delay longer than the last</li>
+    <li><code>Forget</code> on the error path would pin every retry at 5 ms, an unthrottled hot loop</li>
+    <li>The <code>RequeueAfter</code> arm <em>does</em> call it, because that return is a success, not a failure</li>
+    <li class="honest">The honest half: it means a key that alternates success and failure never accumulates backoff, which is usually right but does let a flapping object retry aggressively forever</li>
+  </ul>
+  <p class="ref">check against §02 and §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">You return <code>ctrl.Result{RequeueAfter: time.Minute}, err</code> with a non-nil err. What happens?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The error arm wins; the <code>RequeueAfter</code> is discarded entirely</li>
+    <li>You get rate-limited exponential backoff, not a one-minute retry</li>
+    <li>A warning is logged saying exactly this: it is the only visible symptom</li>
+    <li>If you want a fixed retry interval, return a nil error and set <code>RequeueAfter</code></li>
+    <li class="honest">The honest half: returning the error is usually still the right call, because it is what surfaces in <code>ReconcileErrors</code>: the fix is to stop expecting the interval</li>
+  </ul>
+  <p class="ref">check against §02</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Event-Driven Machine &nbsp;·&nbsp; Chapter 05 of 05 &nbsp;·&nbsp; built 2026-09-11<br>
+  Evidence trail: <code>05-workers/demos/README.md</code><br>
+  Reproduce: <code>go run ./05-workers/demos/forget-vs-done</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

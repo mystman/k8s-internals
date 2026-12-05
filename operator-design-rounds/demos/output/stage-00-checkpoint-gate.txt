@@ -1,0 +1,53 @@
+Stage 0, task 0.B — the checkpoint gate, by hand.
+
+Node opnode: Ubuntu 24.04.5 LTS aarch64, kernel 6.8.0-139-generic,
+Kubernetes v1.37.0, CRI-O 1.37.0 (GitCommit c2aaa4071694be6d6a70a581d8e10c6e2e5ea05a),
+CRIU 4.2.1 built from source, runc 1.5.1, cgroups v2.
+kubelet /metrics: kubernetes_feature_enabled{name="ContainerCheckpoint",stage="BETA"} 1
+
+Caller: the node's /etc/kubernetes/pki/apiserver-kubelet-client certificate.
+Not the operator -- see stage-00-caller-identity.txt for that receipt.
+
+First run 2026-09-19 21:42:39Z, HTTP 200 in 107 ms, 246,784 bytes.
+Below is the 2026-09-20 re-run, which is what this file quotes.
+
+== before ==
+Running restarts=0
+== POST /checkpoint/default/counter/app ==
+attempt 1: HTTP 200  (99 ms)
+{"items":["/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-20T00:08:22Z.tar"]}
+== archive ==
+path=/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-20T00:08:22Z.tar mode=600 owner=root:root bytes=369664
+== members ==
+stats-dump
+dump.log
+config.dump
+spec.dump
+bind.mounts
+rootfs-diff.tar
+io.kubernetes.cri-o.LogPath
+CRIU image files: 21
+== after (checkpointing is non-destructive) ==
+Running restarts=0
+
+GATE PASSED — archive path: /var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-20T00:08:22Z.tar
+
+== what varies between runs ==
+
+The archive SIZE does. 246,784 bytes on 2026-09-19 against 369,664 bytes here,
+same pod and same container -- the difference is how long the busybox counter had
+been accumulating pages when the dump was taken. Nothing in the set should quote
+an archive size as though it were a constant.
+
+The MEMBER LIST and the CRIU image-file count (21) did not move.
+
+== TRAP 7 did not fire, on either run ==
+
+The inherited trap says the first checkpoint call after the ClusterRole is
+applied returns 403, because the kubelet caches authorization decisions. Both
+runs returned 200 on attempt 1. The grant had been in place for hours by then,
+so the cached decision had long expired. The 403 is an artefact of calling
+immediately after the grant, not an invariant of the first call.
+
+lab/checkpoint-gate.sh keeps its retry loop anyway: it costs nothing when the
+trap does not fire, and an hour when it does.

@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dirty and Processing</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: Dirty and Processing -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Event-Driven Machine &nbsp;·&nbsp; Chapter 04 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>Dirty and Processing</h1>
+  <p class="thesis">One hundred thousand <code>Add</code> calls for the same key leave the queue at <code>Len() == 1</code>. Two hundred more arriving <em>while a worker holds that key</em> leave it at <code>Len() == 0</code>: they are absorbed, invisibly, and become exactly one reconcile the moment <code>Done</code> is called. Under the race detector, 16 workers and 320,000 adds produced <strong>zero same-key concurrency violations</strong>; the same harness on a plain channel produced <strong>21,940</strong>. Two small sets do all of this.</p>
+  <p class="provenance">measured on go1.27.1 darwin/arm64 (Apple silicon)<br>client-go v0.37.0 &nbsp;·&nbsp; controller-runtime v0.25.0 &nbsp;·&nbsp; Kubernetes v1.37.0 baseline<br>mode A: concurrency demo run under <code>go run -race</code>, with a failing control to prove the detector works</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;Three sets, one invariant</a>
+    <a href="#s2">02 &nbsp;100,000 adds, one entry</a>
+    <a href="#s3">03 &nbsp;Where adds go mid-flight</a>
+    <a href="#s4">04 &nbsp;Serial per key, parallel across</a>
+    <a href="#s5">05 &nbsp;The control that fails</a>
+    <a href="#s6">06 &nbsp;Further reading</a>
+    <a href="#s7">07 &nbsp;Closing note</a>
+    <a href="#s8">08 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>Three sets, and the invariant that ties them</h2>
+<p>The workqueue is not a list with a deduplication check bolted on. It is three structures maintained together, and the comment on the first one states the invariant the other two exist to preserve.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · util/workqueue/queue.go:191</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// queue defines the order in which we will work on items. <b>Every
+// element of queue should be in the dirty set and not in the
+// processing set.</b>
+queue Queue[t]
+
+// dirty defines all of the items that need to be processed.
+dirty sets.Set[t]
+
+// Things that are currently being processed are in the processing set.
+// These things may be simultaneously in the dirty set. When we finish
+// processing something and remove it from this set, we'll check if
+// it's in the dirty set, and if so, add it to the queue.
+processing sets.Set[t]</pre>
+  <div class="cmd">sed -n '190,204p' $(go env GOMODCACHE)/k8s.io/client-go@v0.37.0/util/workqueue/queue.go</div>
+</div>
+
+<p><code>dirty</code> answers &ldquo;does this need work?&rdquo;. <code>processing</code> answers &ldquo;is someone on it?&rdquo;. <code>queue</code> is only the ordering, and it is allowed to hold an item only when the first answer is yes and the second is no. Every behaviour in this chapter falls out of maintaining that.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 316" role="img" aria-label="State machine of one key across the three workqueue sets: Add inserts into dirty and pushes to queue only if not processing; Get moves it to processing and clears dirty; a mid-flight Add re-dirties without queueing; Done re-pushes only if dirty">
+  <defs><marker id="d1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="d1k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--key)"/></marker>
+  <marker id="d1e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker>
+  <marker id="d1t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <rect x="30" y="66" width="180" height="78" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="120" y="90" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">dirty</text>
+  <text x="120" y="112" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">needs work</text>
+  <text x="120" y="130" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">membership = dedup</text>
+
+  <rect x="350" y="66" width="180" height="78" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="440" y="90" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">queue</text>
+  <text x="440" y="112" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">ordering only</text>
+  <text x="440" y="130" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">dirty AND NOT processing</text>
+
+  <rect x="670" y="66" width="180" height="78" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="760" y="90" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">processing</text>
+  <text x="760" y="112" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">a worker holds it</text>
+  <text x="760" y="130" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">membership = the lock</text>
+
+  <line x1="214" y1="98" x2="344" y2="98" stroke="var(--key)" stroke-width="2" marker-end="url(#d1k)"/>
+  <text x="279" y="90" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">Add: push</text>
+  <text x="279" y="60" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">only if not processing</text>
+
+  <line x1="534" y1="98" x2="664" y2="98" stroke="var(--level)" stroke-width="2" marker-end="url(#d1t)"/>
+  <text x="599" y="90" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">Get: move</text>
+  <text x="599" y="60" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">and clear from dirty</text>
+
+  <path d="M700 150 C620 210, 220 210, 132 150" fill="none" stroke="var(--edge)" stroke-width="2" marker-end="url(#d1e)"/>
+  <text x="416" y="206" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">Add() while held: re-enters dirty, does NOT touch the queue</text>
+
+  <path d="M760 148 C760 250, 440 262, 440 150" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#d1)"/>
+  <text x="600" y="266" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Done: push back <tspan font-weight="600">only if still dirty</tspan></text>
+
+  <text x="30" y="298" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">the re-entry arc is the whole mechanism: arbitrarily many adds during one reconcile become one entry, and none are lost</text>
+</svg>
+</div>
+<figcaption><b>One key's path through three sets.</b> The re-entry arc is the case that matters: an <code>Add</code> arriving while a worker holds the key re-enters <code>dirty</code> but is forbidden from touching <code>queue</code>. <code>Done</code> is the only thing that can move it back, and only if <code>dirty</code> still has it.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>One hundred thousand adds, one entry</h2>
+<p>Deduplication is a single set lookup at the top of <code>Add</code>. It costs one hash probe and it is unconditional.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · util/workqueue/queue.go:227</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (q *Typed[T]) Add(item T) {
+	...
+	<b>if q.dirty.Has(item) {</b>
+		// the same item is added again before it is processed, call the Touch
+		// function if the queue cares about it (for e.g, reset its priority)
+		if !q.processing.Has(item) {
+			q.queue.Touch(item)
+		}
+		<b>return</b>
+	}
+
+	q.metrics.add(item)
+
+	q.dirty.Insert(item)
+	<b>if q.processing.Has(item) {
+		return
+	}</b>
+
+	q.queue.Push(item)
+	q.cond.Signal()
+}</pre>
+</div>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/dedup · part A</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>A. Add("default/target") x 100000
+   queue Len() = <b>1</b></pre>
+  <div class="cmd">go run ./04-workqueue/demos/dedup</div>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>There are two separate early returns in that function and they do different jobs. The first (<code>dirty.Has</code>) is deduplication. The second (<code>processing.Has</code>) is the single-writer lock. An item can be dirty <em>and</em> processing at once: that is the state the whole design hangs on, and it is why the two sets cannot be collapsed into one.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>Where adds go while a worker holds the key</h2>
+<p>The interesting case is not a quiet queue. It is 200 events arriving for an object that is being reconciled right now, which is the normal condition under load, as chapter 01 measured.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/dedup · part B: worker holds the key, then 200 Add()s arrive</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>B. one worker holds the key, then 200 more Add()s arrive
+   Len() while key is held, after 200 adds : <b>0</b>   &lt;- adds went to `dirty`, not the queue
+   Len() observed by the worker before Done: <b>0</b>
+   Len() immediately after Done()          : <b>1</b>   &lt;- Done() re-queued it, once
+   further Get()s needed to drain          : <b>1</b>   &lt;- 200 adds produced exactly this many reconciles</pre>
+</div>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · util/workqueue/queue.go:289</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (q *Typed[T]) Done(item T) {
+	...
+	q.processing.Delete(item)
+	<b>if q.dirty.Has(item) {
+		q.queue.Push(item)
+		q.cond.Signal()
+	}</b> else if q.processing.Len() == 0 {
+		q.cond.Signal()
+	}
+}</pre>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 268" role="img" aria-label="Timeline: while a worker holds the key the queue length stays at zero as 200 adds accumulate in the dirty set, then Done pushes exactly one entry back, producing one further reconcile">
+  <defs><marker id="d3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="d3e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <line x1="40" y1="204" x2="850" y2="204" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#d3)"/>
+  <text x="850" y="228" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink-3)">time</text>
+
+  <line x1="120" y1="204" x2="120" y2="70" stroke="var(--level)" stroke-width="2"/>
+  <circle cx="120" cy="204" r="6" fill="var(--level)"/>
+  <text x="120" y="58" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">Get()</text>
+  <text x="120" y="92" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">key &#8594; processing</text>
+
+  <rect x="128" y="166" width="470" height="30" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.2"/>
+  <text x="363" y="186" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">worker is reconciling this key</text>
+
+  <g stroke="var(--edge)" stroke-width="1.6">
+    <line x1="180" y1="120" x2="180" y2="160"/><line x1="204" y1="120" x2="204" y2="160"/>
+    <line x1="232" y1="120" x2="232" y2="160"/><line x1="266" y1="120" x2="266" y2="160"/>
+    <line x1="298" y1="120" x2="298" y2="160"/><line x1="330" y1="120" x2="330" y2="160"/>
+    <line x1="366" y1="120" x2="366" y2="160"/><line x1="402" y1="120" x2="402" y2="160"/>
+    <line x1="444" y1="120" x2="444" y2="160"/><line x1="482" y1="120" x2="482" y2="160"/>
+    <line x1="520" y1="120" x2="520" y2="160"/><line x1="556" y1="120" x2="556" y2="160"/>
+  </g>
+  <text x="368" y="110" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">200 &#215; Add(&quot;default/target&quot;)</text>
+  <text x="368" y="140" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">Len() = 0</text>
+  <text x="368" y="156" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">all absorbed into dirty</text>
+
+  <line x1="604" y1="204" x2="604" y2="70" stroke="currentColor" stroke-width="2"/>
+  <circle cx="604" cy="204" r="6" fill="currentColor"/>
+  <text x="604" y="58" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">Done()</text>
+  <text x="604" y="92" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">dirty? &#8594; push once</text>
+
+  <text x="672" y="140" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">Len() = 1</text>
+  <line x1="700" y1="204" x2="700" y2="150" stroke="var(--level)" stroke-width="2"/>
+  <circle cx="700" cy="204" r="6" fill="var(--level)"/>
+  <text x="762" y="186" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">1 reconcile</text>
+
+  <text x="40" y="254" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">200 adds &#8594; 1 reconcile, with no wakeup lost: the count is discarded, the <tspan font-weight="600">fact</tspan> that work is owed is not</text>
+</svg>
+</div>
+<figcaption><b>Queue length is zero for the entire window in which 200 events arrive.</b> A depth metric sampled here reports an idle queue while 200 changes are outstanding: the work is real, it is just recorded in <code>dirty</code>, which <code>Len()</code> does not count.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">Consequence for your dashboards</span>
+  <p><code>Len()</code> counts the <em>queue</em>, not <code>dirty</code>. During the busiest moment for a given key, its depth contribution is zero. Queue depth is a reasonable signal for &ldquo;work is backing up across many keys&rdquo; and a poor one for &ldquo;how much has changed&rdquo;: those differ by exactly the absorbed adds.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>Serial per key, parallel across keys</h2>
+<p>The controller-writing guide promises that &ldquo;no two goroutines will work on the same item at the same time.&rdquo; That is a concurrency claim, so it deserves a concurrency test: sixteen workers, sixty-four keys, eight producers, and a detector that flags any instant two workers hold the same key.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/serialize · run under the race detector</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>queue implementation            : client-go workqueue
+workers                         : 16
+distinct keys                   : 64
+Add() calls from 8 producers    : 320000
+reconciles actually executed    : 148497
+collapse ratio                  : 2.2x
+max distinct keys in flight     : <b>14</b>  (workers=16)
+SAME-KEY CONCURRENCY VIOLATIONS : <b>0</b>   &lt;- must be 0
+elapsed                         : 1.793s</pre>
+  <div class="cmd">go run -race ./04-workqueue/demos/serialize</div>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>Both halves of the guarantee are visible in one run. <strong>Zero</strong> same-key violations, so the per-key serialisation holds. And <strong>14 distinct keys in flight</strong> at peak against 16 workers, so the queue parallelises freely across keys while locking per key.</p>
+  <p>This is what makes raising <code>MaxConcurrentReconciles</code> safe by default. You get more throughput across objects without ever needing a per-object mutex of your own, because <code>processing</code> already is one.</p>
+</div>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>The control that fails on purpose</h2>
+<p>A detector that reports zero is worthless until you have seen it report something. The same harness, with the workqueue swapped for a plain buffered channel (no <code>dirty</code>, no <code>processing</code>, no <code>Done</code>) is the control.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/serialize -naive · CONTROL, expected to fail</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>queue implementation            : plain channel (CONTROL, expected to fail)
+workers                         : 16
+distinct keys                   : 64
+Add() calls from 8 producers    : 320000
+reconciles actually executed    : <i>320000</i>
+collapse ratio                  : <i>1.0x</i>
+max distinct keys in flight     : 16  (workers=16)
+SAME-KEY CONCURRENCY VIOLATIONS : <i>21940</i>   &lt;- must be 0
+elapsed                         : 576ms</pre>
+  <div class="cmd">go run ./04-workqueue/demos/serialize -naive</div>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 250" role="img" aria-label="Identical harness on two queue implementations: the client-go workqueue yields 148497 reconciles and zero same-key violations, the plain channel yields 320000 reconciles and 21940 violations">
+  <defs><marker id="d5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+
+  <rect x="20" y="26" width="170" height="66" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="105" y="50" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">identical harness</text>
+  <text x="105" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">16 workers, 64 keys</text>
+  <text x="105" y="84" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">320,000 Add()s</text>
+
+  <line x1="194" y1="50" x2="256" y2="50" stroke="var(--level)" stroke-width="2" marker-end="url(#d5)"/>
+  <line x1="194" y1="74" x2="256" y2="150" stroke="var(--edge)" stroke-width="2" marker-end="url(#d5)"/>
+
+  <rect x="260" y="24" width="200" height="62" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="360" y="46" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">client-go workqueue</text>
+  <text x="360" y="66" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">dirty + processing + queue</text>
+
+  <rect x="260" y="126" width="200" height="62" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="360" y="148" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">plain buffered channel</text>
+  <text x="360" y="168" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">ordering only, no sets</text>
+
+  <line x1="464" y1="55" x2="530" y2="55" stroke="var(--level)" stroke-width="2" marker-end="url(#d5)"/>
+  <line x1="464" y1="157" x2="530" y2="157" stroke="var(--edge)" stroke-width="2" marker-end="url(#d5)"/>
+
+  <text x="540" y="40" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">reconciles</text>
+  <text x="540" y="60" font-size="15" font-family="var(--mono)" fill="var(--ink)" font-weight="600">148,497</text>
+  <text x="700" y="40" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">same-key violations</text>
+  <text x="700" y="62" font-size="22" font-family="var(--mono)" fill="var(--level)" font-weight="600">0</text>
+
+  <text x="540" y="142" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">reconciles</text>
+  <text x="540" y="162" font-size="15" font-family="var(--mono)" fill="var(--ink)" font-weight="600">320,000</text>
+  <text x="700" y="142" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">same-key violations</text>
+  <text x="700" y="164" font-size="22" font-family="var(--mono)" fill="var(--edge)" font-weight="600">21,940</text>
+
+  <line x1="20" y1="208" x2="860" y2="208" stroke="var(--rule)" stroke-width="1"/>
+  <text x="20" y="232" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">the channel is not slower or buggier: it is <tspan font-style="italic">faster</tspan> (576 ms vs 1.79 s) because it does 2.2&#215; more work, incorrectly</text>
+</svg>
+</div>
+<figcaption><b>The control is faster and wrong.</b> It finished in a third of the time by skipping the collapse and doing 320,000 reconciles instead of 148,497 (21,940 of them on an object another worker was already reconciling). This is what &ldquo;we replaced the workqueue with a channel for simplicity&rdquo; buys.</figcaption>
+</figure>
+
+<div class="finding">
+  <span class="lab">Finding: what the detector is worth</span>
+  <p>The control is the reason the zero in &sect;04 means anything. The same detector, the same workers, the same key distribution, and it fires 21,940 times when the two sets are removed. A passing test that has never been seen to fail is not evidence.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>Further reading</h2>
+<p>All links returned HTTP 200 on 2026-09-11 unless noted.</p>
+
+<div class="links">
+  <a class="res" href="https://pkg.go.dev/k8s.io/client-go/util/workqueue"><span class="t"><span class="badge b-src">godoc</span>client-go · util/workqueue</span><span class="m">pkg.go.dev · Typed, delaying and rate-limiting queue variants</span></a>
+  <a class="res" href="https://github.com/kubernetes/community/blob/master/contributors/devel/sig-api-machinery/controllers.md"><span class="t"><span class="badge b-src">primary</span>Writing Controllers</span><span class="m">&ldquo;Operate on one item at a time&rdquo;: the guarantee tested in §04</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/controller-client-go.md"><span class="t"><span class="badge b-src">primary</span>client-go controller interaction</span><span class="m">kubernetes/sample-controller · where the workqueue sits in the canonical design</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/images/client-go-controller-interaction.jpeg"><span class="t"><span class="badge b-src">figure</span>The canonical client-go diagram</span><span class="m">the upstream image, worth reading at source</span></a>
+  <a class="res" href="https://www.youtube.com/watch?v=bKaTT9lnLgo"><span class="t"><span class="badge b-vid">video</span>Kubernetes Controllers | Informers, Queues and Callbacks</span><span class="m">JMMTechnology · title confirmed via YouTube oEmbed</span></a>
+  <a class="res" href="https://www.oreilly.com/library/view/programming-kubernetes/9781492047094/"><span class="t"><span class="badge b-book">book</span>Programming Kubernetes</span><span class="m">Hausenblas &amp; Schimanski · the workqueue and retry chapters <em>(publisher blocks automated requests; not machine-verified)</em></span></a>
+  <a class="res" href="https://lairdnelson.wordpress.com/2018/01/07/understanding-kubernetes-tools-cache-package-part-1/"><span class="t"><span class="badge b-src">series</span>Understanding tools/cache</span><span class="m">Laird Nelson · how the queue relates to the informer above it</span></a>
+  <a class="res" href="https://speakerdeck.com/thockin/edge-vs-level-triggered-logic"><span class="t"><span class="badge b-vid">slides</span>Edge vs. Level triggered logic</span><span class="m">Tim Hockin · why collapsing 200 adds into 1 is correct</span></a>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> <code>Len() == 1</code> after 100,000 adds; <code>Len() == 0</code> while the key is held regardless of how many adds arrive; <code>Len() == 1</code> immediately after <code>Done</code>; exactly one further reconcile; <strong>0</strong> same-key violations with the workqueue and a non-zero count with the channel control.</li>
+<li><strong>Run-specific:</strong> 148,497 reconciles, the 2.2&times; collapse ratio, 14 keys in flight, 21,940 violations, and both elapsed times. All depend on scheduler timing, core count, and the 20&nbsp;µs artificial hold. The <em>signs</em> are durable: workqueue collapse &gt; 1&times; with 0 violations; channel collapse = 1.0&times; with many.</li>
+</ul>
+<h3>Traps this chapter had to avoid</h3>
+<ul>
+<li><strong>A detector that cannot fail.</strong> Reporting &ldquo;0 violations&rdquo; from a harness never observed failing proves nothing: it is indistinguishable from a broken detector. The <code>-naive</code> control exists solely to make the zero meaningful, and it is a demo <strong>designed to fail</strong>.</li>
+<li><strong>Holding the key too briefly to overlap.</strong> With no artificial hold, workers finish before another can collide, and even the broken control reports zero. The 20&nbsp;µs sleep exists to make overlap possible; without it the test is vacuous in both arms.</li>
+<li><strong>Reading <code>Len()</code> as &ldquo;outstanding work&rdquo;.</strong> It is the queue slice only. During part B it reads 0 while 200 changes are pending.</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>The priority queue.</strong> &sect;02 to &sect;05 measure the plain client-go <code>Typed</code> workqueue. controller-runtime defaults to its own priority queue (<code>UsePriorityQueue</code>, default true), which wraps the same dirty/processing discipline but adds ordering by priority. Chapter 05 covers it; nothing here measured it.</li>
+<li><strong>Rate limiting and delayed adds.</strong> <code>AddRateLimited</code>, <code>AddAfter</code> and the backoff curve are chapter 05's subject and were not exercised here.</li>
+<li><strong>Metrics behaviour.</strong> <code>q.metrics.add</code> / <code>done</code> appear in the quoted source; no metrics provider was registered, so their behaviour was not observed.</li>
+<li><strong>Shutdown semantics.</strong> <code>ShutDown</code> versus <code>ShutDownWithDrain</code> differ in whether in-flight items are awaited; only the former was used, and not tested for drain behaviour.</li>
+</ul>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">Why does the workqueue need two sets rather than one? What state is impossible to express with one?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>An item must be able to be <em>dirty and processing simultaneously</em>: work owed on something already in flight</li>
+    <li>One set cannot distinguish &ldquo;needs work&rdquo; from &ldquo;someone is on it&rdquo;</li>
+    <li><code>Add</code> has two early returns doing two different jobs: dedup, then the single-writer lock</li>
+    <li><code>Done</code> is the only transition that can re-queue, and only when dirty still holds it</li>
+    <li class="honest">The honest half: <code>queue</code> is a third structure but carries no semantics: it is purely ordering, and the invariant says it may only hold items that are dirty and not processing</li>
+  </ul>
+  <p class="ref">check against §01 and §02</p>
+</div>
+
+<div class="drill">
+  <p class="q">Your queue-depth dashboard reads zero during an incident where a controller is visibly behind. Is the dashboard broken?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>No: <code>Len()</code> counts the queue slice only, not <code>dirty</code></li>
+    <li>While a key is being processed, every add for it lands in <code>dirty</code> and is invisible to <code>Len()</code></li>
+    <li>Measured: 200 adds arrived and <code>Len()</code> stayed at 0 throughout</li>
+    <li>Depth is a signal about many keys backing up</li>
+    <li class="honest">The honest half: for a controller with many keys, depth is still a useful backlog signal: the blind spot is per-key, and it is worst exactly when one hot object is being hammered</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">A colleague wants a per-object mutex in the reconciler &ldquo;so two workers can&rsquo;t stomp on each other.&rdquo; Respond.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The <code>processing</code> set already is that mutex, keyed by the queue item</li>
+    <li>Measured: 16 workers, 320,000 adds, 0 same-key violations under <code>-race</code></li>
+    <li>Parallelism across keys is preserved: 14 distinct keys in flight at peak</li>
+    <li>The control proves the guarantee is doing the work: a plain channel gave 21,940 violations</li>
+    <li class="honest">The honest half: it only holds per <em>queue item</em>. Two different controllers watching the same object, or a reconciler that writes objects other than its request key, are outside the guarantee entirely</li>
+  </ul>
+  <p class="ref">check against §04 and §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">You see &ldquo;0 same-key violations&rdquo; in a test report. What is the first question you ask?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Has this detector ever been observed failing? A zero from an untested detector is not evidence</li>
+    <li>Is the work held long enough for an overlap to be possible at all?</li>
+    <li>Here: the <code>-naive</code> control fires 21,940 times, and the 20 µs hold makes overlap reachable</li>
+    <li class="honest">The honest half: the control also changes the collapse ratio to 1.0&times;, which is a second, independent signal that the two arms really are different: a control that matched on every axis but the violation count would be more suspicious</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Event-Driven Machine &nbsp;·&nbsp; Chapter 04 of 05 &nbsp;·&nbsp; built 2026-09-11<br>
+  Evidence trail: <code>04-workqueue/demos/README.md</code><br>
+  Reproduce: <code>go run -race ./04-workqueue/demos/serialize</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

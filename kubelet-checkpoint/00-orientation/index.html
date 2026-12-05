@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Three Layers of State</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: Three Layers of State -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 00 &nbsp;·&nbsp; <b>start here</b></p>
+  <h1>Three Layers of State</h1>
+  <p class="thesis">A backup captures what you <em>declared</em>. A volume snapshot captures what you <em>stored</em>. A checkpoint captures what your process was <em>doing</em>: the bytes in its heap, the file descriptors it held, the point in the code it had reached. These are three different layers, three different tools, and they do not substitute for one another. This page defines every term the rest of the set uses, in pictures, with no code.</p>
+  <p class="provenance">orientation chapter: <b>no new measurements</b><br>every number here is carried from a measured run in chapters 01 to 05, which show the workings<br>concepts as of Kubernetes v1.36 · CRI-O 1.36.5 · CRIU 4.2.1</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;Three layers</a>
+    <a href="#s2">02 &nbsp;Who captures what</a>
+    <a href="#s3">03 &nbsp;What a checkpoint is</a>
+    <a href="#s4">04 &nbsp;The asymmetry</a>
+    <a href="#s5">05 &nbsp;Why "forensic"</a>
+    <a href="#s6">06 &nbsp;Glossary</a>
+    <a href="#s7">07 &nbsp;Where to go next</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>Three layers of state</h2>
+<p>When people say "back up the cluster" they usually mean one specific layer and assume it covers the others. It does not. Separating them is the whole point of this page.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 340" role="img" aria-label="Three layers of state: declared state in the API server, volume state on disk, and runtime state inside the running process; each captured by a different tool">
+  <defs><marker id="z1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+
+  <rect x="24" y="40" width="500" height="76" rx="6" fill="var(--declared-soft)" stroke="var(--declared)" stroke-width="2"/>
+  <text x="44" y="66" font-size="12" font-family="var(--mono)" fill="var(--declared)" font-weight="600">DECLARED STATE</text>
+  <text x="44" y="90" font-size="13" font-family="var(--mono)" fill="var(--ink)">Deployments, Services, ConfigMaps, Secrets</text>
+  <text x="44" y="108" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">lives in the API server / etcd &#183; recreatable from YAML</text>
+
+  <rect x="24" y="128" width="500" height="76" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="2"/>
+  <text x="44" y="154" font-size="12" font-family="var(--mono)" fill="var(--ink-2)" font-weight="600">VOLUME STATE</text>
+  <text x="44" y="178" font-size="13" font-family="var(--mono)" fill="var(--ink)">files a container wrote to a PersistentVolume</text>
+  <text x="44" y="196" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">lives on a disk somewhere &#183; survives the pod</text>
+
+  <rect x="24" y="216" width="500" height="96" rx="6" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="44" y="242" font-size="12" font-family="var(--mono)" fill="var(--runtime)" font-weight="600">RUNTIME STATE</text>
+  <text x="44" y="266" font-size="13" font-family="var(--mono)" fill="var(--ink)">heap, stack, open file descriptors, sockets,</text>
+  <text x="44" y="284" font-size="13" font-family="var(--mono)" fill="var(--ink)">child processes, the current instruction</text>
+  <text x="44" y="304" font-size="11" font-family="var(--mono)" fill="var(--runtime)">exists only in RAM &#183; normally destroyed when the pod stops</text>
+
+  <line x1="530" y1="78" x2="588" y2="78" stroke="currentColor" stroke-width="1.5" marker-end="url(#z1)"/>
+  <line x1="530" y1="166" x2="588" y2="166" stroke="currentColor" stroke-width="1.5" marker-end="url(#z1)"/>
+  <line x1="530" y1="264" x2="588" y2="264" stroke="currentColor" stroke-width="1.5" marker-end="url(#z1)"/>
+
+  <rect x="592" y="54" width="264" height="48" rx="5" fill="var(--panel)" stroke="var(--declared)" stroke-width="1.5"/>
+  <text x="724" y="74" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">backup tools</text>
+  <text x="724" y="92" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--declared)">e.g. Velero &#183; API objects</text>
+
+  <rect x="592" y="142" width="264" height="48" rx="5" fill="var(--panel)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="724" y="162" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">volume snapshots</text>
+  <text x="724" y="180" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">CSI &#183; block/filesystem</text>
+
+  <rect x="592" y="240" width="264" height="48" rx="5" fill="var(--panel)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="724" y="260" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">checkpoint</text>
+  <text x="724" y="278" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">CRIU &#183; this set</text>
+</svg>
+</div>
+<figcaption><b>Each row has its own tool, and none of them reaches down a row.</b> Restoring every API object gives you a pod that starts from the beginning. Restoring a volume gives you the files but not the process that had them open. Only the bottom row captures what the program was in the middle of doing.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>What each tool actually captures</h2>
+<div class="tbl">
+<table>
+<thead><tr><th>Tool</th><th>Captures</th><th>Does not capture</th><th>Restores to</th></tr></thead>
+<tbody>
+<tr><td><strong>Backup</strong> (API objects)</td><td>Specs, labels, Secrets, the declared intent</td><td>Anything in RAM; anything written since the backup</td><td>A cluster that will start the workload fresh</td></tr>
+<tr><td><strong>Volume snapshot</strong></td><td>The bytes on a PersistentVolume at an instant</td><td>Process memory; open descriptors; in-flight writes still buffered in the app</td><td>A disk you can attach to a new pod</td></tr>
+<tr><td><strong>Checkpoint</strong> (CRIU)</td><td>Process memory, descriptors, child processes, the exact execution point</td><td>Anything the kernel cannot re-create: see chapter 04</td><td>A container that <em>continues</em> rather than starts</td></tr>
+</tbody>
+</table>
+</div>
+<div class="note">
+  <span class="lab">The distinction that matters operationally</span>
+  <p>A backup answers <em>"what did we ask for?"</em> A checkpoint answers <em>"what was it doing?"</em> If a pod is misbehaving at 03:00 and you want to know why, a backup of its Deployment tells you nothing you did not already have in git. A checkpoint tells you what was in its memory at that moment.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>What a checkpoint actually is</h2>
+<p>Concretely: the kubelet exposes an endpoint. You POST to it naming a namespace, a pod and a container. The kubelet asks the container runtime to checkpoint that container; the runtime asks CRIU to dump the process; CRIU walks the process's memory and kernel state and writes it out; the runtime packs the result, plus a filesystem diff and the container's configuration, into a single tar file on the node.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 300" role="img" aria-label="A checkpoint request travels from a caller through the kubelet and the CRI to the container runtime, which invokes CRIU to dump the process into a tar archive on the node while the container keeps running">
+  <defs><marker id="z3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="z3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--archive)"/></marker></defs>
+
+  <rect x="16" y="82" width="118" height="54" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="75" y="106" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">you</text>
+  <text x="75" y="124" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">an HTTP POST</text>
+
+  <line x1="138" y1="109" x2="180" y2="109" stroke="currentColor" stroke-width="1.5" marker-end="url(#z3)"/>
+  <rect x="184" y="82" width="118" height="54" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="243" y="106" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">kubelet</text>
+  <text x="243" y="124" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">checks permission</text>
+
+  <line x1="306" y1="109" x2="348" y2="109" stroke="currentColor" stroke-width="1.5" marker-end="url(#z3)"/>
+  <text x="327" y="100" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">CRI</text>
+  <rect x="352" y="82" width="128" height="54" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="416" y="106" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">container runtime</text>
+  <text x="416" y="124" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">CRI-O</text>
+
+  <line x1="484" y1="109" x2="526" y2="109" stroke="currentColor" stroke-width="1.5" marker-end="url(#z3)"/>
+  <rect x="530" y="82" width="108" height="54" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="584" y="106" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">CRIU</text>
+  <text x="584" y="124" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">dumps the process</text>
+
+  <path d="M584 140 L584 192 L700 192" fill="none" stroke="var(--archive)" stroke-width="2" marker-end="url(#z3a)"/>
+  <rect x="704" y="166" width="152" height="54" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="2"/>
+  <text x="780" y="188" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">one .tar file</text>
+  <text x="780" y="206" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">on the node&#8217;s disk</text>
+
+  <rect x="352" y="216" width="286" height="54" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="495" y="238" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the container keeps running</text>
+  <text x="495" y="256" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">measured: Running, 0 restarts, counter kept advancing</text>
+  <path d="M530 136 L500 212" fill="none" stroke="var(--runtime)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#z3)"/>
+
+  <text x="16" y="288" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">the process is frozen only for as long as the dump takes: measured at 97 ms for a small container (chapter 03)</text>
+</svg>
+</div>
+<figcaption><b>A checkpoint is non-destructive.</b> The container is frozen, copied, and thawed. Chapter 01 shows the request and the archive; chapter 02 shows why only one runtime can do this today.</figcaption>
+</figure>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The asymmetry: you can save, but there is no load button</h2>
+<p>This is the single most surprising thing about the feature, and the reason the set exists. Kubernetes gives you an API to <strong>create</strong> a checkpoint. It gives you <strong>no API to restore one</strong>. The way back is not a Kubernetes verb at all: you wrap the archive in a container image and start a pod from it, which is a container-runtime capability.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 270" role="img" aria-label="Checkpointing is a kubelet API call, but restoring has no kubelet endpoint; the return path goes through building an OCI image from the archive and starting a pod that references it">
+  <defs><marker id="z4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--runtime)"/></marker>
+  <marker id="z4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--archive)"/></marker></defs>
+
+  <rect x="24" y="52" width="150" height="56" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="99" y="84" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">running pod</text>
+
+  <line x1="178" y1="80" x2="300" y2="80" stroke="var(--runtime)" stroke-width="2.5" marker-end="url(#z4)"/>
+  <text x="239" y="64" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)" font-weight="600">one API call</text>
+  <text x="239" y="100" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">POST /checkpoint/&#8230;</text>
+
+  <rect x="304" y="52" width="160" height="56" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="2"/>
+  <text x="384" y="84" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">archive on node</text>
+
+  <path d="M384 112 L384 150 L120 150 L120 186" fill="none" stroke="var(--archive)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#z4a)"/>
+  <text x="252" y="142" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">no API call exists for this direction</text>
+
+  <rect x="24" y="190" width="192" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="120" y="212" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">build an OCI image</text>
+  <text x="120" y="230" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">you do this yourself</text>
+
+  <line x1="220" y1="216" x2="286" y2="216" stroke="currentColor" stroke-width="1.5" marker-end="url(#z4a)"/>
+  <rect x="290" y="190" width="192" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="386" y="212" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">pod referencing it</text>
+  <text x="386" y="230" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">ordinary pod spec</text>
+
+  <line x1="486" y1="216" x2="552" y2="216" stroke="var(--runtime)" stroke-width="2" marker-end="url(#z4)"/>
+  <rect x="556" y="190" width="212" height="52" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="662" y="212" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">container continues</text>
+  <text x="662" y="230" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">measured: counter 1158 &#8594; 1182</text>
+
+  <text x="24" y="34" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">one direction is a Kubernetes feature; the other is something you assemble</text>
+</svg>
+</div>
+<figcaption><b>Save is a verb; load is a procedure.</b> The lower path is the only documented way back, and it runs entirely in userland. Chapter 03 measures it end to end and shows a restored process resuming its counter mid-count.</figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>Why the feature is called "forensic"</h2>
+<p>The upstream enhancement is titled <em>Forensic Container Checkpointing</em>, and the word is doing real work. The design target is: a container is behaving suspiciously, you want a copy of its memory to analyse elsewhere, and you want it <strong>without alerting whatever is running inside</strong>, so the container is not stopped.</p>
+<p>That framing explains two things that otherwise look like omissions. There is no restore verb because restoring was never the goal. And the archive is readable by anyone who can read it: it is meant to be carried to an analysis machine.</p>
+<div class="finding">
+  <span class="lab">Carry this into chapter 05</span>
+  <p>If a checkpoint contains process memory, then it contains <strong>everything the process had in memory</strong>, including credentials it read from a Secret, decrypted data, and session tokens. Chapter 05 puts a known value into a pod through a Kubernetes Secret and recovers it from the archive with one command. Treat a checkpoint file as being as sensitive as a memory dump, because that is what it is.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>Glossary</h2>
+<div class="tbl">
+<table>
+<thead><tr><th>Term</th><th>Meaning in this set</th></tr></thead>
+<tbody>
+<tr><td><strong>declared state</strong></td><td>API objects: what you asked the cluster for.</td></tr>
+<tr><td><strong>runtime state</strong></td><td>What exists only inside a running process: memory, descriptors, sockets, children.</td></tr>
+<tr><td><strong>checkpoint</strong></td><td>A capture of runtime state, written to a tar archive on the node.</td></tr>
+<tr><td><strong>restore</strong></td><td>Starting a container from a checkpoint so the process continues rather than starts.</td></tr>
+<tr><td><strong>CRIU</strong></td><td>Checkpoint/Restore In Userspace: the Linux tool that does the actual dumping.</td></tr>
+<tr><td><strong>CRI</strong></td><td>Container Runtime Interface: the gRPC contract between the kubelet and the runtime.</td></tr>
+<tr><td><strong>CRI-O</strong></td><td>A container runtime. As of this writing, the only one implementing the checkpoint CRI call (chapter 02).</td></tr>
+<tr><td><strong>dump</strong></td><td>CRIU's word for capturing a process. The opposite of restore.</td></tr>
+<tr><td><strong>rootfs diff</strong></td><td>The files the container changed since its image, shipped inside the archive.</td></tr>
+<tr><td><strong>feature gate</strong></td><td>A kubelet switch. <code>ContainerCheckpoint</code> has been on by default since 1.30.</td></tr>
+<tr><td><strong>KEP</strong></td><td>Kubernetes Enhancement Proposal. This feature is KEP-2008.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Where to go next</h2>
+<h3>This set</h3>
+<p>Chapters 01 to 05 were measured on a real single-node cluster; chapter 06 is documentary.</p>
+<div class="links">
+  <a class="res" href="../01-the-api-call/index.html"><span class="t"><span class="badge b-src">ch. 01</span>One POST, One Tar</span><span class="m">the endpoint, the permission it needs, and what is inside the archive</span></a>
+  <a class="res" href="../02-the-runtime-path/index.html"><span class="t"><span class="badge b-src">ch. 02</span>Only One Runtime</span><span class="m">kubelet &#8594; CRI &#8594; runtime &#8594; CRIU, and the three places it refuses</span></a>
+  <a class="res" href="../03-the-missing-verb/index.html"><span class="t"><span class="badge b-src">ch. 03</span>The Missing Verb</span><span class="m">restore as a userland procedure; size and time measured both ways</span></a>
+  <a class="res" href="../04-what-comes-back/index.html"><span class="t"><span class="badge b-src">ch. 04</span>What Comes Back</span><span class="m">the survival table, and the state that blocks the checkpoint entirely</span></a>
+  <a class="res" href="../05-the-archive-is-memory/index.html"><span class="t"><span class="badge b-src">ch. 05</span>The Archive Is Memory</span><span class="m">recovering a Secret from a checkpoint with one command</span></a>
+  <a class="res" href="../06-where-it-is-going/index.html"><span class="t"><span class="badge b-src">ch. 06</span>Where It Is Going</span><span class="m">KEP status, the working group, and how live migration differs</span></a>
+</div>
+
+<h3>Primary sources worth reading first</h3>
+<div class="links">
+  <a class="res" href="https://kubernetes.io/blog/2022/12/05/forensic-container-checkpointing-alpha/"><span class="t"><span class="badge b-src">article</span>Forensic Container Checkpointing in Kubernetes</span><span class="m">kubernetes.io · 2022-12-05 · the original announcement (alpha-era; see ch. 01 for what changed)</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2023/03/10/forensic-container-analysis/"><span class="t"><span class="badge b-src">article</span>Forensic container analysis</span><span class="m">kubernetes.io · 2023-03-10 · what to do with an archive once you have one</span></a>
+  <a class="res" href="https://www.kubernetes.io/blog/2026/01/21/introducing-checkpoint-restore-wg/"><span class="t"><span class="badge b-src">article</span>Announcing the Checkpoint/Restore Working Group</span><span class="m">kubernetes.io · 2026-01-21 · where the feature is heading</span></a>
+  <a class="res" href="https://criu.org/What_cannot_be_checkpointed"><span class="t"><span class="badge b-src">primary</span>CRIU: What cannot be checkpointed</span><span class="m">the authoritative list behind chapter 04</span></a>
+  <a class="res" href="https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/2008-forensic-container-checkpointing"><span class="t"><span class="badge b-src">KEP</span>KEP-2008</span><span class="m">the enhancement proposal itself</span></a>
+  <a class="res" href="https://criu.org/Main_Page"><span class="t"><span class="badge b-src">primary</span>CRIU project documentation</span><span class="m">the tool that does the work</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Closing</p>
+<h2>What this page simplifies</h2>
+<ul>
+<li><strong>"The runtime asks CRIU"</strong> hides three separate places the request can be refused: a feature gate, a runtime that does not implement the call, and a runtime binary built without CRIU support. Chapter 02.</li>
+<li><strong>"Non-destructive" is a property of this code path</strong>, not of checkpointing in general. CRIU can absolutely stop a process; the Kubernetes path hardcodes keeping it running. Chapter 01.</li>
+<li><strong>Not all runtime state survives.</strong> One common kind stops the checkpoint being taken at all. Chapter 04.</li>
+<li><strong>"Wrap it in an image and start a pod"</strong> is three commands and at least one configuration change that is not obvious. Chapter 03.</li>
+</ul>
+
+<h3>Check yourself</h3>
+<div class="drill">
+  <p class="q">Your cluster has nightly Velero backups and hourly CSI volume snapshots. A pod is leaking memory and you want to know what is in it. Which tool helps?</p>
+  <p class="hits">A good answer mentions</p>
+  <ul>
+    <li>Neither: both capture layers above the process</li>
+    <li>Velero gives you the spec you already have in git; the snapshot gives you files, not heap</li>
+    <li>A checkpoint is the only one that captures process memory</li>
+  </ul>
+  <p class="ref">check against §01 and §02</p>
+</div>
+<div class="drill">
+  <p class="q">Why is there an API to take a checkpoint but not to restore one?</p>
+  <p class="hits">A good answer mentions</p>
+  <ul>
+    <li>The design goal was forensic analysis</li>
+    <li>Restoring is a container-runtime capability reached by building an image</li>
+    <li>So the return path is userland, and is not a Kubernetes verb</li>
+  </ul>
+  <p class="ref">check against §04 and §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 00 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  No new measurements on this page: every figure traces to a run in chapters 01 to 05.</p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

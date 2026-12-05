@@ -1,0 +1,43 @@
+Stage 0, task 0.D — the end-to-end round trip.
+Node opnode, Kubernetes v1.37.0, CRI-O 1.37.0, CRIU 4.2.1, arm64.
+Controller image localhost/kube-checkpointer:v0.1, built from the chapter-00 skeleton.
+
+Two archives are already present at "before": 21:42:39Z is sitting 0.2's by-hand gate
+(caller: the apiserver-kubelet-client certificate) and 23:30:51Z is the first controller
+-driven checkpoint, taken by config/samples. The one this transcript produces is
+23:31:47Z.
+
+== before: archives on the node ==
+  checkpoint-counter_default-app-2026-09-19T21:42:39Z.tar
+  checkpoint-counter_default-app-2026-09-19T23:30:51Z.tar
+
+== the controller ==
+localhost/kube-checkpointer:v0.1  node={"checkpoint.mystman.com/checkpointer":"true"}
+kube-checkpointer-controller-manager-84ffb4fdf4-2dw42   opnode   kube-checkpointer-controller-manager
+
+== the subject ==
+counter   opnode   Running
+
+== apply the Checkpoint ==
+checkpoint.checkpoint.mystman.com/roundtrip created
+
+== wait for status.archivePath ==
+status:
+  archivePath: /var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-19T23:31:47Z.tar
+== the controller's log line for that reconcile ==
+2026-09-19T23:31:47Z	INFO	checkpoint taken	{"controller": "checkpoint", "controllerGroup": "checkpoint.mystman.com", "controllerKind": "Checkpoint", "Checkpoint": {"name":"roundtrip","namespace":"default"}, "namespace": "default", "name": "roundtrip", "reconcileID": "8cf0c732-bc0e-4a5a-bc79-8d8321cddf3f", "pod": "default/counter", "container": "app", "node": "opnode", "archivePath": "/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-19T23:31:47Z.tar"}
+
+== the archive the kubelet wrote ==
+path=/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-19T23:31:47Z.tar mode=600 owner=root:root bytes=249856
+-- members --
+stats-dump
+dump.log
+config.dump
+spec.dump
+bind.mounts
+rootfs-diff.tar
+io.kubernetes.cri-o.LogPath
+CRIU image files: 21
+
+== after: checkpointing is non-destructive ==
+Running restarts=0

@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Queue That Changed</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: The Queue That Changed -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Event-Driven Machine &nbsp;·&nbsp; Chapter 02 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>The Queue That Changed</h1>
+  <p class="thesis">Driving a <code>DeltaFIFO</code> and a <code>RealFIFO</code> with the identical six-event sequence, both emit <strong>six deltas</strong>, so the popular claim that RealFIFO &ldquo;stopped deduplicating&rdquo; is wrong about ordinary traffic. What actually changed is cross-key ordering, and one genuinely lossy case: <strong>DeltaFIFO silently discards a deletion</strong> for an object it does not already know about. RealFIFO delivers it. This chapter measures the swap, and the release note everyone cites is off by three versions.</p>
+  <p class="provenance">measured on go1.27.1 darwin/arm64 (Apple silicon)<br>client-go v0.37.0 &nbsp;·&nbsp; controller-runtime v0.25.0 &nbsp;·&nbsp; Kubernetes v1.37.0 baseline<br>mode A: both FIFOs driven directly, in-process; feature-gate behaviour executed, not quoted</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The pipeline</a>
+    <a href="#s2">02 &nbsp;Same input, two shapes</a>
+    <a href="#s3">03 &nbsp;The deletion that vanishes</a>
+    <a href="#s4">04 &nbsp;Off by three versions</a>
+    <a href="#s5">05 &nbsp;Store before notify</a>
+    <a href="#s6">06 &nbsp;The list is now a stream</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>Four parts, and only one of them moved</h2>
+<p>An informer is a fixed pipeline: a <strong>Reflector</strong> holding the network connection, a <strong>FIFO</strong> of deltas, an <strong>Indexer</strong> that is the in-memory cache, and the <strong>event handlers</strong> that fire as the cache is maintained. Three of those four have been stable for years. The FIFO was replaced.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 300" role="img" aria-label="The informer pipeline: reflector performs list and watch, feeds a FIFO of deltas, which processDeltas drains into the indexer and then notifies handlers; only the FIFO stage was replaced">
+  <defs><marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="b1t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <rect x="20" y="92" width="118" height="56" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="79" y="116" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">API server</text>
+  <text x="79" y="134" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">watch stream</text>
+
+  <line x1="142" y1="120" x2="192" y2="120" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <rect x="196" y="92" width="118" height="56" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="255" y="116" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reflector</text>
+  <text x="255" y="134" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">List + Watch</text>
+
+  <line x1="318" y1="120" x2="368" y2="120" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <rect x="372" y="78" width="142" height="84" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="2"/>
+  <text x="443" y="100" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">THE SWAPPED PART</text>
+  <text x="443" y="122" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">DeltaFIFO</text>
+  <text x="443" y="140" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">&#8595; RealFIFO</text>
+  <text x="443" y="156" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">default since 1.33</text>
+
+  <line x1="518" y1="120" x2="568" y2="120" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <text x="543" y="110" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">Pop</text>
+  <rect x="572" y="92" width="130" height="56" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="637" y="124" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">processDeltas</text>
+
+  <path d="M637 152 L637 196 L500 196" fill="none" stroke="var(--level)" stroke-width="2" marker-end="url(#b1t)"/>
+  <text x="560" y="188" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">1. update store</text>
+  <rect x="340" y="174" width="158" height="46" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="419" y="202" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Indexer (cache)</text>
+
+  <path d="M702 120 L800 120 L800 240 L560 240" fill="none" stroke="currentColor" stroke-width="1.5" marker-end="url(#b1)"/>
+  <text x="700" y="256" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">2. notify handlers</text>
+  <rect x="402" y="218" width="156" height="46" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="480" y="246" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">event handlers</text>
+
+  <text x="340" y="288" font-size="11" font-family="var(--mono)" fill="var(--level)">store is written before handlers run, measured in &#167;05</text>
+</svg>
+</div>
+<figcaption><b>Only the FIFO stage changed.</b> The Reflector, the Indexer and the handler fan-out are the same code they have been for years. Everything this chapter measures is the consequence of replacing one queue with another that has different ordering and different deletion semantics.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>Same input, two output shapes</h2>
+<p>Both queue types are exported, so the comparison needs no cluster and no informer: construct one of each, apply an identical sequence, then drain. The sequence interleaves two objects deliberately, because that is where the behaviours separate.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/fifo-ordering · client-go v0.37.0</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>event sequence applied to BOTH queues, no Pop until fully queued:
+  add alpha@rv1, add beta@rv1, update alpha@rv2, update beta@rv2, add gamma@rv1, delete gamma
+
+DeltaFIFO  (pre-1.33 default):
+  pop 1 -> 2 delta(s): <i>[Added alpha@rv1] [Updated alpha@rv2]</i>
+  pop 2 -> 2 delta(s): <i>[Added beta@rv1] [Updated beta@rv2]</i>
+  pop 3 -> 2 delta(s): [Added gamma@rv1] [Deleted gamma@rv1]
+  TOTAL: 3 Pop(s), <b>6 delta(s)</b>
+
+RealFIFO   (default since 1.33, locked 1.36):
+  pop 1 -> 1 delta(s): <b>[Added alpha@rv1]</b>
+  pop 2 -> 1 delta(s): <b>[Added beta@rv1]</b>
+  pop 3 -> 1 delta(s): <b>[Updated alpha@rv2]</b>
+  pop 4 -> 1 delta(s): <b>[Updated beta@rv2]</b>
+  pop 5 -> 1 delta(s): [Added gamma@rv1]
+  pop 6 -> 1 delta(s): [Deleted gamma@rv1]
+  TOTAL: 6 Pop(s), <b>6 delta(s)</b></pre>
+  <div class="cmd">go run ./02-informers/demos/fifo-ordering</div>
+</div>
+
+<figure><div class="fig-box"><svg viewBox="0 0 880 372" role="img" aria-label="The same six-event sequence produces three grouped pops from DeltaFIFO, losing the alpha-beta interleaving, versus six single-delta pops from RealFIFO in exact arrival order">
+<text x="40" y="34" font-size="11" font-family="var(--mono)" fill="var(--ink-3)" font-weight="600">WATCH STREAM: arrival order</text>
+<rect x="40" y="56" width="126" height="34" rx="3" fill="var(--panel-2)" stroke="currentColor" stroke-width="1"/><text x="103" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added alpha</text><rect x="178" y="56" width="126" height="34" rx="3" fill="var(--panel-2)" stroke="currentColor" stroke-width="1"/><text x="241" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added beta</text><rect x="316" y="56" width="126" height="34" rx="3" fill="var(--panel-2)" stroke="currentColor" stroke-width="1"/><text x="379" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Updated alpha</text><rect x="454" y="56" width="126" height="34" rx="3" fill="var(--panel-2)" stroke="currentColor" stroke-width="1"/><text x="517" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Updated beta</text><rect x="592" y="56" width="126" height="34" rx="3" fill="var(--panel-2)" stroke="currentColor" stroke-width="1"/><text x="655" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added gamma</text><rect x="730" y="56" width="126" height="34" rx="3" fill="var(--panel-2)" stroke="currentColor" stroke-width="1"/><text x="793" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Deleted gamma</text>
+<text x="40" y="128" font-size="11" font-family="var(--mono)" fill="var(--edge)" font-weight="600">DeltaFIFO: 3 pops, grouped by key</text>
+<text x="40" y="146" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">alpha&#8594;beta&#8594;alpha&#8594;beta interleaving is gone; all of alpha arrives before any of beta</text>
+<line x1="103" y1="90" x2="103" y2="284" stroke="var(--level)" stroke-width="1" opacity=".35"/><line x1="241" y1="90" x2="241" y2="284" stroke="var(--level)" stroke-width="1" opacity=".35"/><line x1="379" y1="90" x2="379" y2="284" stroke="var(--level)" stroke-width="1" opacity=".35"/><line x1="517" y1="90" x2="517" y2="284" stroke="var(--level)" stroke-width="1" opacity=".35"/><line x1="655" y1="90" x2="655" y2="284" stroke="var(--level)" stroke-width="1" opacity=".35"/><line x1="793" y1="90" x2="793" y2="284" stroke="var(--level)" stroke-width="1" opacity=".35"/><rect x="40" y="180" width="264" height="40" rx="3" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/><text x="172.0" y="196" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">pop 1 &#183; 2 deltas</text><text x="172.0" y="212" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added + Updated alpha</text><rect x="322" y="180" width="264" height="40" rx="3" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/><text x="454.0" y="196" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">pop 2 &#183; 2 deltas</text><text x="454.0" y="212" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added + Updated beta</text><rect x="604" y="180" width="264" height="40" rx="3" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/><text x="736.0" y="196" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">pop 3 &#183; 2 deltas</text><text x="736.0" y="212" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added + Deleted gamma</text>
+<text x="40" y="262" font-size="11" font-family="var(--mono)" fill="var(--level)" font-weight="600">RealFIFO: 6 pops, one delta each, arrival order preserved</text>
+<text x="40" y="352" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">6 deltas in, 6 deltas out of both queues: what differs is <tspan font-weight="600">grouping and cross-key order</tspan></text>
+<rect x="40" y="288" width="126" height="40" rx="3" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/><text x="103" y="304" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">pop 1 &#183; 1 delta</text><text x="103" y="320" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added alpha</text><rect x="178" y="288" width="126" height="40" rx="3" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/><text x="241" y="304" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">pop 2 &#183; 1 delta</text><text x="241" y="320" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added beta</text><rect x="316" y="288" width="126" height="40" rx="3" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/><text x="379" y="304" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">pop 3 &#183; 1 delta</text><text x="379" y="320" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Updated alpha</text><rect x="454" y="288" width="126" height="40" rx="3" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/><text x="517" y="304" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">pop 4 &#183; 1 delta</text><text x="517" y="320" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Updated beta</text><rect x="592" y="288" width="126" height="40" rx="3" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/><text x="655" y="304" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">pop 5 &#183; 1 delta</text><text x="655" y="320" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Added gamma</text><rect x="730" y="288" width="126" height="40" rx="3" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/><text x="793" y="304" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">pop 6 &#183; 1 delta</text><text x="793" y="320" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Deleted gamma</text>
+</svg></div><figcaption><b>Six deltas in, six deltas out, but in two different shapes.</b> The faint connectors show each arrival landing in its RealFIFO pop at the same horizontal position. DeltaFIFO&#8217;s three wide boxes span two arrivals each, which is exactly the interleaving being destroyed.</figcaption></figure>
+
+<div class="finding">
+  <span class="lab">Finding: this corrects the usual write-up</span>
+  <p>Six deltas went in and <strong>six came out of both queues</strong>. DeltaFIFO did not discard anything here; it <em>grouped</em> deltas by key and returned each group in a single <code>Pop</code>. The widely repeated summary that RealFIFO &ldquo;removed deduplication&rdquo; does not describe this, the ordinary case.</p>
+  <p>What DeltaFIFO destroyed is the <strong>interleaving</strong>. The stream was alpha, beta, alpha, beta; DeltaFIFO emitted all of alpha, then all of beta. Cross-key arrival order is unrecoverable once grouping has happened, which is exactly what the gate's own name says it fixes: <em>&ldquo;deliver watch stream events in order instead of out of order.&rdquo;</em></p>
+</div>
+
+<div class="note">
+  <span class="lab">Why the reconciler still did not care</span>
+  <p>Chapter 01 established that a reconciler reads current state and tolerates reordering. That is still true, and RealFIFO does not change it. The consumers that needed ordering are the <em>cache</em> and the <em>event handlers</em>, code that applies a sequence of mutations rather than converging on a level.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The deletion that vanishes</h2>
+<p>If ordinary traffic survives both queues intact, where is the loss the doc comment advertises? It is in <code>Delete</code>, and it is conditional. Reading the implementation first:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · tools/cache/delta_fifo.go:408</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (f *DeltaFIFO) Delete(obj interface{}) error {
+	...
+	} else {
+		_, exists, err := f.knownObjects.GetByKey(id)
+		_, itemsExist := f.items[id]
+		if err == nil && !exists && !itemsExist {
+			// Presumably, this was deleted when a relist happened.
+			// Don't provide a second report of the same deletion.
+			<b>return nil</b>
+		}
+	}</pre>
+</div>
+
+<p>RealFIFO&rsquo;s equivalent has no guard at all. It appends the delta unconditionally:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · tools/cache/the_real_fifo.go:363</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (f *RealFIFO) Delete(obj interface{}) error {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+
+	f.populated = true
+	f.checkSynced_locked()
+	<b>retErr := f.addToItems_locked(Deleted, false, obj)</b>
+
+	return retErr
+}</pre>
+  <div class="cmd">grep -n "func (f \*RealFIFO) Delete" -A 9 $(go env GOMODCACHE)/k8s.io/client-go@v0.37.0/tools/cache/the_real_fifo.go</div>
+</div>
+
+<p>Running both cases makes the divergence concrete.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/fifo-lost-deletes</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>CASE 1 &#8212; Delete() an object that is in neither the queue nor knownObjects
+         (what a relist-while-deleted race produces)
+  DeltaFIFO yields: <i>[]</i>
+  RealFIFO  yields: <b>[Deleted ghost]</b>
+
+CASE 2 &#8212; Add() then Delete() twice (duplicate deletion report)
+  DeltaFIFO yields: [Added twice <i>Deleted twice</i>]
+  RealFIFO  yields: [Added twice <b>Deleted twice Deleted twice</b>]</pre>
+  <div class="cmd">go run ./02-informers/demos/fifo-lost-deletes</div>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 250" role="img" aria-label="A delete for an unknown object passes DeltaFIFO's existence guard and is discarded, yielding an empty queue, while RealFIFO appends the delta unconditionally and yields one deleted notification">
+  <defs><marker id="b3e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker>
+  <marker id="b3t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <rect x="20" y="94" width="150" height="52" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="95" y="116" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Delete(ghost)</text>
+  <text x="95" y="134" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">not in knownObjects</text>
+
+  <line x1="174" y1="96" x2="238" y2="62" stroke="var(--edge)" stroke-width="1.8" marker-end="url(#b3e)"/>
+  <line x1="174" y1="144" x2="238" y2="182" stroke="var(--level)" stroke-width="1.8" marker-end="url(#b3t)"/>
+
+  <rect x="242" y="30" width="212" height="64" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="348" y="50" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">DeltaFIFO.Delete</text>
+  <text x="348" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">!exists &amp;&amp; !itemsExist</text>
+  <text x="348" y="84" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">&#8594; return nil</text>
+
+  <line x1="458" y1="62" x2="520" y2="62" stroke="var(--edge)" stroke-width="1.8"/>
+  <line x1="520" y1="52" x2="520" y2="72" stroke="var(--edge)" stroke-width="3"/>
+  <line x1="512" y1="53" x2="528" y2="71" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="528" y1="53" x2="512" y2="71" stroke="var(--edge)" stroke-width="2"/>
+  <text x="540" y="58" font-size="11.5" font-family="var(--mono)" fill="var(--edge)">delta never queued</text>
+  <text x="540" y="76" font-size="13" font-family="var(--mono)" fill="var(--ink)" font-weight="600">yields [ ]</text>
+
+  <rect x="242" y="152" width="212" height="64" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="348" y="172" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">RealFIFO.Delete</text>
+  <text x="348" y="190" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">no guard</text>
+  <text x="348" y="206" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">addToItems_locked(Deleted)</text>
+
+  <line x1="458" y1="184" x2="536" y2="184" stroke="var(--level)" stroke-width="1.8" marker-end="url(#b3t)"/>
+  <text x="546" y="180" font-size="11.5" font-family="var(--mono)" fill="var(--level)">delta queued</text>
+  <text x="546" y="198" font-size="13" font-family="var(--mono)" fill="var(--ink)" font-weight="600">yields [Deleted ghost]</text>
+
+  <text x="20" y="238" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">the guard exists to suppress a <tspan font-style="italic">second</tspan> report after a relist: its cost is suppressing the <tspan font-style="italic">only</tspan> report when the cache never saw the object</text>
+</svg>
+</div>
+<figcaption><b>One conditional branch is the entire difference.</b> DeltaFIFO&rsquo;s guard was written to avoid double-reporting a deletion already handled by a relist. The failure mode is the symmetric one: if the object was created and deleted inside a single relist window, the cache never knew it existed, the guard fires, and the deletion is reported to nobody.</figcaption>
+</figure>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>This is what <em>&ldquo;delivers notifications for items that have been deleted&rdquo;</em> means in the RealFIFO doc comment, and it is narrower than it sounds. Ordinary deletions were always delivered by both. The gap is specifically an object the informer&rsquo;s cache has no record of: a create-then-delete that fits between relists, or a deletion arriving during initial sync.</p>
+  <p>For a level-triggered reconciler this was survivable: the object is gone, there is nothing to converge toward. For anything that counts events, emits metrics per deletion, or runs cleanup keyed on a delete callback, it was a silent hole.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The version everyone cites is off by three</h2>
+<p>Secondary sources place this change at 1.36. The selection logic reads a gate, and the gate registry is unambiguous. It is worth reading.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · features/known_features.go:127</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>InOrderInformers: {
+	{Version: version.MustParse(<b>"1.33"</b>), Default: <b>true</b>, PreRelease: Beta},
+	{Version: version.MustParse(<b>"1.36"</b>), Default: true, PreRelease: GA, <b>LockToDefault: true</b>},
+},</pre>
+  <div class="cmd">grep -n "InOrderInformers: {" -A 3 $(go env GOMODCACHE)/k8s.io/client-go@v0.37.0/features/known_features.go</div>
+</div>
+
+<p>Default-on since <strong>1.33</strong>. What 1.36 added was <code>LockToDefault</code>. That is executable, and it can be tested.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/gate-locked · attempting to opt out</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>$ go run ./02-informers/demos/gate-locked
+KUBE_FEATURE_InOrderInformers env = ""
+InOrderInformers enabled = true
+
+$ KUBE_FEATURE_InOrderInformers=false go run ./02-informers/demos/gate-locked
+KUBE_FEATURE_InOrderInformers env = "false"
+<i>E0911 16:54:16.390789  envvar.go:179] "Could not set feature gate, feature is locked"
+  feature="InOrderInformers" desiredState="false" lockedState=true</i>
+InOrderInformers enabled = <b>true</b></pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>The gate <strong>refuses the override and logs an error</strong>. On client-go v0.37.0 there is no supported way to put DeltaFIFO back on the informer path. The code still exists in the tree and remains directly constructible (which is how the comparison in &sect;02 was built), but nothing you set at runtime will route a <code>SharedInformer</code> through it.</p>
+  <p>The practical consequence: if your controller depended on DeltaFIFO&rsquo;s grouping (for example by assuming one <code>Pop</code> per key, or by measuring queue depth in keys rather than deltas), that assumption broke at <strong>1.33</strong>, not 1.36, and quietly.</p>
+</div>
+
+<figure><div class="fig-box"><svg viewBox="0 0 880 348" role="img" aria-label="Feature gate timeline: InOrderInformers defaults on at 1.33 and is locked at 1.36, not introduced at 1.36">
+<line x1="250" y1="46" x2="250" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="250" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.30</text><line x1="333" y1="46" x2="333" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="333" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.31</text><line x1="416" y1="46" x2="416" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="416" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.32</text><line x1="499" y1="46" x2="499" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="499" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.33</text><line x1="581" y1="46" x2="581" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="581" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.34</text><line x1="664" y1="46" x2="664" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="664" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.35</text><line x1="747" y1="46" x2="747" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="747" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.36</text><line x1="830" y1="46" x2="830" y2="284" stroke="var(--rule)" stroke-width="1"/><text x="830" y="38" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1.37</text><text x="238" y="75" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink)">WatchListClient</text><rect x="250" y="62" width="580" height="16" rx="3" fill="var(--edge)" opacity=".22" stroke="var(--edge)" stroke-width="1.2"/><text x="256" y="74" font-size="10" font-family="var(--mono)" fill="var(--ink)">1.30 beta, off</text><line x1="664" y1="58" x2="664" y2="82" stroke="var(--level)" stroke-width="2"/><text x="671" y="56" font-size="9.5" font-family="var(--mono)" fill="var(--level)">1.35 beta, ON</text><text x="238" y="113" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink)">InformerResourceVersion</text><rect x="250" y="100" width="580" height="16" rx="3" fill="var(--edge)" opacity=".22" stroke="var(--edge)" stroke-width="1.2"/><text x="256" y="112" font-size="10" font-family="var(--mono)" fill="var(--ink)">1.30 alpha</text><line x1="664" y1="96" x2="664" y2="120" stroke="var(--level)" stroke-width="2"/><text x="671" y="94" font-size="9.5" font-family="var(--mono)" fill="var(--level)">1.35 GA</text><text x="238" y="151" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink)">InOrderInformers</text><rect x="499" y="138" width="331" height="16" rx="3" fill="var(--level)" opacity=".22" stroke="var(--level)" stroke-width="1.2"/><text x="505" y="150" font-size="10" font-family="var(--mono)" fill="var(--ink)">1.33 beta, ON</text><line x1="747" y1="134" x2="747" y2="158" stroke="var(--level)" stroke-width="2"/><text x="754" y="132" font-size="9.5" font-family="var(--mono)" fill="var(--level)">1.36 GA + locked</text><text x="238" y="189" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink)">InOrderInformersBatchProcess</text><rect x="664" y="176" width="166" height="16" rx="3" fill="var(--level)" opacity=".22" stroke="var(--level)" stroke-width="1.2"/><text x="670" y="188" font-size="10" font-family="var(--mono)" fill="var(--ink)">1.35 beta, ON</text><text x="238" y="227" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink)">AtomicFIFO</text><rect x="747" y="214" width="83" height="16" rx="3" fill="var(--level)" opacity=".22" stroke="var(--level)" stroke-width="1.2"/><text x="753" y="226" font-size="10" font-family="var(--mono)" fill="var(--ink)">1.36 beta, ON</text><text x="238" y="265" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink)">UnlockWhileProcessingFIFO</text><rect x="747" y="252" width="83" height="16" rx="3" fill="var(--level)" opacity=".22" stroke="var(--level)" stroke-width="1.2"/><text x="753" y="264" font-size="10" font-family="var(--mono)" fill="var(--ink)">1.36 beta, ON</text>
+<rect x="747" y="46" width="83" height="238" fill="var(--level)" opacity=".06"/>
+<text x="250" y="334" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">shaded: releases where InOrderInformers can no longer be disabled</text>
+</svg></div><figcaption><b>The gate timeline, read from the registry rather than from release notes.</b> InOrderInformers is already on at 1.33; the 1.36 marker is where it stops being optional. Two adjacent FIFO gates arrive only at 1.36 and remain Beta.</figcaption></figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>Store before notify, measured</h2>
+<p>Chapter 01 rested on a guarantee: when a handler runs, the cache already holds at least the version that triggered it. That is what makes it safe for the handler to throw the object away and enqueue only a key. The ordering is visible in <code>processDeltas</code> (store mutation precedes the callback in every branch), but it is worth confirming empirically.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · tools/cache/controller.go · processDeltas</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>case Sync, Replaced, Added, Updated:
+	if old, exists, err := clientState.Get(obj); err == nil &amp;&amp; exists {
+		<b>if err := clientState.Update(obj); err != nil { return err }</b>
+		handler.OnUpdate(old, obj)
+	} else {
+		<b>if err := clientState.Add(obj); err != nil { return err }</b>
+		handler.OnAdd(obj, isInInitialList)
+	}</pre>
+</div>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/store-before-notify · handler reads the cache and compares resourceVersions</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>handler invocations         : 101
+cache HIT at handler time   : <b>101</b>
+cache MISS at handler time  : <b>0</b>
+cache STALE (data older than evt): <b>0</b>   &lt;- must be 0
+cache already FRESHER (ahead)   : 0
+
+-- proof the comparison has teeth --
+events carrying a parsed value &gt; 0 : <b>100</b>
+highest value seen by a handler    : <b>100</b></pre>
+  <div class="cmd">go run ./02-informers/demos/store-before-notify</div>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 214" role="img" aria-label="Within processDeltas the store write happens before the handler callback, so a handler reading the cache can never observe a version older than the event that triggered it">
+  <defs><marker id="b4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <line x1="40" y1="150" x2="840" y2="150" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#b4)"/>
+  <text x="840" y="176" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink-3)">time within one Pop</text>
+
+  <line x1="150" y1="150" x2="150" y2="60" stroke="var(--level)" stroke-width="2"/>
+  <circle cx="150" cy="150" r="6" fill="var(--level)"/>
+  <text x="150" y="48" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">clientState.Update(obj)</text>
+  <text x="150" y="88" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">cache now holds rv=N</text>
+
+  <line x1="430" y1="150" x2="430" y2="88" stroke="currentColor" stroke-width="2"/>
+  <circle cx="430" cy="150" r="6" fill="currentColor"/>
+  <text x="430" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">handler.OnUpdate(old, obj)</text>
+
+  <line x1="650" y1="150" x2="650" y2="60" stroke="var(--key)" stroke-width="2"/>
+  <circle cx="650" cy="150" r="6" fill="var(--key)"/>
+  <text x="650" y="48" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">lister.Get(key)</text>
+  <text x="650" y="88" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">observes rv &#8805; N, always</text>
+
+  <path d="M150 120 L640 120" stroke="var(--level)" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="395" y="112" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">no window in which the cache is behind the event</text>
+
+  <rect x="40" y="188" width="800" height="1" fill="var(--rule)"/>
+  <text x="40" y="208" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">101 of 101 handler invocations found the object; 0 stale, 0 missing</text>
+</svg>
+</div>
+<figcaption><b>The ordering is what licenses the key-only queue.</b> Reverse these two statements and enqueuing a bare key becomes a race: the worker could read a version older than the event that woke it, conclude no work was needed, and stop. The measurement found zero stale reads across 101 invocations.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">A trap this demo fell into first</span>
+  <p>The first version compared <code>resourceVersion</code> between the event object and the cached one. It reported a perfect result, which was <strong>vacuous</strong>: the fake clientset never sets <code>resourceVersion</code> at all, so both sides parsed to zero and every comparison trivially matched. The fix was to compare the monotonically increasing data payload, which the fake genuinely does update, and to print evidence that the parsed values were real. The last two lines exist so the test can be seen to have teeth: 100 events carried values up to 100, and none of them found a stale cache.</p>
+</div>
+
+<div class="note">
+  <span class="lab">Scope of this measurement</span>
+  <p>The batched path, <code>processDeltasInBatch</code> (reached when <code>InOrderInformersBatchProcess</code> is on, which is the default from 1.35) uses a <code>TransactionStore</code> when the store implements one. That path was <strong>not</strong> traced here. The guarantee above is measured for the non-batched <code>processDeltas</code> and for the behaviour this fake-clientset informer actually exercised.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>The list step is now a stream</h2>
+<p>One more change sits upstream of the FIFO. The Reflector no longer necessarily performs a paged <code>LIST</code> to prime the cache; it can open a watch stream that replays initial state as synthetic events, then signals completion with a bookmark.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>client-go v0.37.0 · tools/cache/reflector.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// useWatchList if turned on instructs the reflector to open a stream to bring data
+// from the API server.
+useWatchList bool
+...
+r.useWatchList = clientfeatures.FeatureGates().Enabled(clientfeatures.WatchListClient)
+if r.useWatchList &amp;&amp; watchlist.DoesClientNotSupportWatchListSemantics(lw) {
+	... r.useWatchList = false      // automatic fallback
+}</pre>
+</div>
+
+<p>The gate flipped default recently: <code>WatchListClient</code> was Beta and <strong>off</strong> at 1.30, and Beta and <strong>on</strong> from 1.35. The enhancement is KEP-3157, whose title is the clearest one-line description of the feature: <em>&ldquo;Allow informers for getting a stream of data instead of chunking.&rdquo;</em> There is an automatic fallback when the server does not support watch-list semantics, so this is not a hard compatibility break.</p>
+
+<div class="note">
+  <span class="lab">Not verified here</span>
+  <p>Nothing in this chapter measured the streaming list. The fake clientset does not implement watch-list semantics, so every run above took the fallback path. The gate values and the fallback condition are quoted from source (rung 2); the runtime behaviour of a real streaming initial sync was <strong>not</strong> executed.</p>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<p>All links returned HTTP 200 on 2026-09-11 unless noted.</p>
+
+<div class="links">
+  <a class="res" href="https://github.com/kubernetes/client-go/blob/master/tools/cache/the_real_fifo.go"><span class="t"><span class="badge b-src">primary</span>the_real_fifo.go</span><span class="m">client-go · the type doc quoted throughout (note the filename)</span></a>
+  <a class="res" href="https://pkg.go.dev/k8s.io/client-go/tools/cache"><span class="t"><span class="badge b-src">godoc</span>client-go · tools/cache</span><span class="m">pkg.go.dev · Reflector, DeltaFIFO, RealFIFO, Indexer, SharedInformer</span></a>
+  <a class="res" href="https://github.com/kubernetes/enhancements/issues/3157"><span class="t"><span class="badge b-src">KEP</span>KEP-3157: streaming list</span><span class="m">&ldquo;Allow informers for getting a stream of data instead of chunking&rdquo;</span></a>
+  <a class="res" href="https://lairdnelson.wordpress.com/2018/01/07/understanding-kubernetes-tools-cache-package-part-1/"><span class="t"><span class="badge b-src">series</span>Understanding Kubernetes&rsquo; tools/cache, part 1</span><span class="m">Laird Nelson · the most careful line-by-line read of this package (2018, predates RealFIFO)</span></a>
+  <a class="res" href="https://lairdnelson.wordpress.com/2018/01/07/understanding-kubernetes-tools-cache-package-part-4/"><span class="t"><span class="badge b-src">series</span>&hellip; part 4: DeltaFIFO</span><span class="m">the structure this chapter measures the replacement of</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/images/client-go-controller-interaction.jpeg"><span class="t"><span class="badge b-src">figure</span>The canonical client-go diagram</span><span class="m">upstream · still drawn with DeltaFIFO in the middle</span></a>
+  <a class="res" href="https://render.com/blog/kubernetes-informers"><span class="t"><span class="badge b-src">article</span>Kubernetes Informers are so easy&hellip; to misuse!</span><span class="m">Render · the failure modes teams actually hit in production</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2026/04/28/kubernetes-v1-36-staleness-mitigation-for-controllers/"><span class="t"><span class="badge b-src">article</span>v1.36: Staleness Mitigation for Controllers</span><span class="m">kubernetes.io · 2026-04-28 · the AtomicFIFO work adjacent to this swap</span></a>
+  <a class="res" href="https://www.oreilly.com/library/view/programming-kubernetes/9781492047094/"><span class="t"><span class="badge b-book">book</span>Programming Kubernetes</span><span class="m">Hausenblas &amp; Schimanski · ch. 3 on client-go&rsquo;s informer machinery <em>(publisher blocks automated requests; not machine-verified)</em></span></a>
+  <a class="res" href="https://www.youtube.com/watch?v=Or19H4ExOPE"><span class="t"><span class="badge b-vid">video</span>SIG API Machinery: Updates and Deep Dive</span><span class="m">Stefan Schimanski · CNCF · title confirmed via YouTube oEmbed</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> the pop counts (3 vs 6), the grouping behaviour, the empty result in Case 1, the double-delete asymmetry, and the locked-gate refusal. These are deterministic: they involve no timing and no goroutines, and should reproduce byte-for-byte on client-go v0.37.0.</li>
+<li><strong>Run-specific:</strong> the timestamp in the gate error log, and the 101 handler invocations in &sect;05 (101 rather than 100 because the initial <code>Add</code> from cache sync counts).</li>
+</ul>
+<h3>What was not verified</h3>
+<ul>
+<li><strong>The batched delta path.</strong> <code>processDeltasInBatch</code> and its <code>TransactionStore</code> were read but not exercised. Everything in &sect;05 covers the non-batched path.</li>
+<li><strong>The streaming list.</strong> See &sect;06. Fallback was taken in every run here.</li>
+<li><strong>Which release first contained <code>the_real_fifo.go</code>.</strong> The file header says 2025 and the gate says 1.33, which are consistent, but the first tagged release containing the file was not established.</li>
+<li><strong>Real resourceVersion semantics.</strong> The fake clientset leaves <code>resourceVersion</code> empty on every object, so nothing here exercises version-based comparison, conflict detection, or watch resumption. The &sect;05 ordering result rests on payload ordering instead.</li>
+<li><strong>Atomic events.</strong> <code>AtomicFIFO</code> and <code>UnlockWhileProcessingFIFO</code> are Beta as of 1.36 and were not exercised; <code>RealFIFOOptions</code> encodes constraints between them (atomic events require <code>KnownObjects == nil</code>) that were read, not tested.</li>
+</ul>
+<h3>A note on the comparison&rsquo;s fairness</h3>
+<p>Both queues were given a <code>KnownObjects</code> store that was kept in sync by the driver, which is what an informer does. Constructing DeltaFIFO with <code>knownObjects == nil</code> takes a different branch in <code>Delete</code> that drops the notification under a <em>different</em> condition. The Case 1 result is specific to the configuration an informer actually uses.</p>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">Someone says &ldquo;RealFIFO replaced DeltaFIFO in 1.36 and removed deduplication.&rdquo; Two things are wrong. What are they?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Version: the gate defaults to true at <strong>1.33</strong>; 1.36 is GA plus <code>LockToDefault</code></li>
+    <li>Behaviour: six deltas in, six out of both: ordinary traffic is grouped, not deduplicated away</li>
+    <li>What actually changed is cross-key ordering and pop granularity</li>
+    <li class="honest">The honest half: there <em>is</em> a real dedup difference, but it is narrow: consecutive deletions, and deletes of objects the cache never knew</li>
+  </ul>
+  <p class="ref">check against §02 and §04</p>
+</div>
+
+<div class="drill">
+  <p class="q">Describe a concrete sequence where DeltaFIFO reported a deletion to nobody.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Object created and deleted within a single relist window, so the cache never held it</li>
+    <li><code>Delete</code> checks <code>knownObjects</code> and <code>items</code>; both miss, so it returns nil</li>
+    <li>Measured: DeltaFIFO yields <code>[]</code>, RealFIFO yields <code>[Deleted ghost]</code></li>
+    <li>Harmless for a converging reconciler; not harmless for delete-keyed cleanup or per-deletion metrics</li>
+    <li class="honest">The honest half: the guard was correct for its purpose: suppressing a duplicate report after relist. It is a tradeoff that was re-decided</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">Why is it safe for an event handler to discard the object and enqueue only a key?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li><code>processDeltas</code> writes the store <em>before</em> invoking the handler, in every branch</li>
+    <li>So a cache read from the handler, or from the reconcile it triggers, sees at least that version</li>
+    <li>Measured: 101 invocations, 0 stale, 0 misses</li>
+    <li>Reverse the order and the key-only queue becomes a race</li>
+    <li class="honest">The honest half: it can be <em>fresher</em> than the triggering event, which is fine for level-triggering but means you must never assume the object you read is the one that woke you</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">A controller measured queue depth and alarmed on it. It upgraded from 1.32 to 1.33 and the alarm started firing. Explain.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>DeltaFIFO depth counted <em>keys with pending deltas</em>; RealFIFO counts <em>individual deltas</em></li>
+    <li>Same cluster activity now reports a larger number: the threshold no longer means what it meant</li>
+    <li>The change landed at 1.33 by default, which is why it looked like an unrelated upgrade regression</li>
+    <li class="honest">The honest half: the alarm was not wrong before and is not wrong now; the <em>unit</em> changed, so the fix is re-baselining, and after 1.36 reverting is not available anyway</li>
+  </ul>
+  <p class="ref">check against §02 and §04</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Event-Driven Machine &nbsp;·&nbsp; Chapter 02 of 05 &nbsp;·&nbsp; built 2026-09-11<br>
+  Evidence trail: <code>02-informers/demos/README.md</code><br>
+  Reproduce: <code>go run ./02-informers/demos/fifo-ordering</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

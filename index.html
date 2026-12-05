@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>k8s-internals</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+
+<header class="masthead">
+<p class="kicker">k8s-internals &middot; <b>2 topics</b> &middot; 13 chapters</p>
+<h1>Kubernetes internals, measured</h1>
+<p class="thesis">Two subsystems taken apart chapter by chapter. Every claim carries a label saying how it was established (<strong>executed</strong>, <strong>read from source</strong>, <strong>documented</strong>, or <strong>explicitly unverified</strong>), so a measurement is never mistaken for a recollection.</p>
+<p class="provenance">controller-runtime set &middot; go1.27.1 darwin/arm64 &middot; client-go v0.37.0 &middot; controller-runtime v0.25.0 &middot; built 2026-09-11<br>
+checkpoint set &middot; Ubuntu 24.04.5 LTS aarch64 &middot; kernel 6.8.0-139 &middot; Kubernetes v1.36.4 &middot; CRI-O 1.36.5 &middot; CRIU 4.2.1 &middot; built 2026-09-13</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="On this page">
+<div class="rail-inner">
+<p class="rail-h">Contents</p>
+<a href="#s1">The two topics</a>
+<a href="#s2">How to read a chapter</a>
+<a href="#s3">Running the code</a>
+</div>
+</nav>
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 1</p>
+<h2>The two topics</h2>
+<p>Each set opens with a no-code orientation chapter that defines every term the rest of the set uses. If the subject is new to you, start there.</p>
+<div class="links">
+  <a class="res" href="controller-runtime-events/index.html"><span class="t"><span class="badge b-src">6 chapters</span>The Event-Driven Machine</span><span class="m">informers, listers, workqueue, workers: why controllers are level-triggered, not edge-triggered</span></a>
+  <a class="res" href="kubelet-checkpoint/index.html"><span class="t"><span class="badge b-src">7 chapters</span>The Kubelet Checkpoint API</span><span class="m">what a container checkpoint captures, what comes back, and the verb that does not exist</span></a>
+</div>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 2</p>
+<h2>How to read a chapter</h2>
+<p>Nothing here is asserted from memory. Every block of evidence is tagged with the rung it sits on, and the rung is visible on the page next to the claim it supports.</p>
+<div class="tbl">
+<table>
+<thead><tr><th>Rung</th><th>Means</th><th>What you can do with it</th></tr></thead>
+<tbody>
+<tr><td class="num"><b>rung 1</b></td><td>Ran it</td><td>Re-run the demo and compare; the command is printed under the output</td></tr>
+<tr><td class="num"><b>rung 2</b></td><td>Read the source</td><td>Follow the file and line reference into the pinned version</td></tr>
+<tr><td class="num"><b>rung 3</b></td><td>Official documentation</td><td>Follow the link; the date it was checked is on the page</td></tr>
+<tr><td class="num"><b>rung 4</b></td><td>Could not verify</td><td>Treat as an open question, not a fact</td></tr>
+</tbody>
+</table>
+</div>
+<p>Colour carries meaning consistently across every diagram in both sets: in dark mode <strong>green</strong> is current state, <strong>rust</strong> is what gets discarded, <strong>gold</strong> is the identifying key and <strong>azure</strong> is structure; light mode uses blue, red, ochre and black for the same four roles.</p>
+<div class="note"><span class="lab">A caution about numbers</span><p>Timings, counts and ratios came out of the machines described above. The <em>shape</em> of each result is the durable claim; the exact figures will differ on your hardware. Each set&rsquo;s <code>demos/README.md</code> separates the two explicitly.</p></div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 3</p>
+<h2>Running the code</h2>
+<p>The two sets have very different requirements, because the subjects do.</p>
+<h3>The event-driven set needs no cluster</h3>
+<p>Informers run against <code>k8s.io/client-go/kubernetes/fake</code>, and both FIFO implementations are driven directly. One Go module, thirteen programs, <code>go run</code> and you have the numbers.</p>
+<h3>The checkpoint set needs a Linux node</h3>
+<p>Container checkpointing needs a CRI runtime that implements <code>CheckpointContainer</code> plus CRIU on the host. containerd does not implement it, so kind and most managed clusters cannot serve this at all: chapter 02 shows the 34-line stub. A provisioning script builds the lab from a fresh Ubuntu node in about fifteen minutes.</p>
+</section>
+
+</main>
+</div>
+
+<footer>
+<p>Source, demos and research notes: <a href="https://github.com/mystman/k8s-internals">github.com/mystman/k8s-internals</a></p>
+</footer>
+
+</div>
+<script src="js/mode.js"></script>
+</body>
+</html>

@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Archive Is Memory</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: The Archive Is Memory -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 05 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>The Archive Is Memory</h1>
+  <p class="thesis">A value delivered to a pod through a Kubernetes Secret appeared <strong>zero times</strong> in the container&rsquo;s logs and <strong>zero times</strong> in its pod spec. It appeared <strong>twice inside the checkpoint archive</strong> (once in the dumped OCI spec and once in the memory pages) and came back out with a single <code>strings | grep</code>. A checkpoint file is a memory dump with a tar extension, and it should be handled like one.</p>
+  <p class="provenance">measured on Kubernetes v1.36.4 · CRI-O 1.36.5 · CRIU 4.2.1 · kernel 6.8.0-139-generic<br>secret supplied via <code>secretKeyRef</code>, never written to a file by the workload<br>mode A: the canary is synthetic, generated from <code>/dev/urandom</code> on each run; the block below is one run, 2026-09-15, so your value and archive size will differ</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The experiment</a>
+    <a href="#s2">02 &nbsp;Recovering it</a>
+    <a href="#s3">03 &nbsp;Two places, two reasons</a>
+    <a href="#s4">04 &nbsp;Who can create one</a>
+    <a href="#s5">05 &nbsp;Why "forensic"</a>
+    <a href="#s6">06 &nbsp;What to actually do</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>The experiment</h2>
+<p>A pod receives a secret the way most applications do: a Kubernetes <code>Secret</code>, projected into an environment variable via <code>secretKeyRef</code>. The workload reads it into a variable at startup and then does nothing with it: never logs it, never writes it to disk.</p>
+<p>Before checkpointing, the value is confirmed absent from the two places an operator would look.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>before the checkpoint</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>occurrences in pod logs   : <b>0</b>
+occurrences in pod spec   : <b>0</b>     <i>(secretKeyRef, so the value is not in the manifest)</i></pre>
+</div>
+
+<p>Then one call to the kubelet checkpoint endpoint.</p>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>Recovering it</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>the archive, and one grep</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>archive mode=<b>600</b> owner=<b>root:root</b> bytes=969216
+
+$ sudo tar xf checkpoint-secretpod_default-app-*.tar -C /tmp/xt
+$ sudo grep -rl "$SECRET" /tmp/xt
+<b>spec.dump</b>
+<b>checkpoint/pages-1.img</b>
+
+$ sudo strings /tmp/xt/checkpoint/pages-1.img | grep -o "CANARY-[a-z0-9-]*"
+<b>CANARY-24ba3812cfcf82b8-synthetic</b></pre>
+  <div class="cmd">bash demos/scripts/secret-in-archive.sh</div>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>No exotic tooling. <code>tar</code>, <code>strings</code>, <code>grep</code>. The value was never on disk inside the container and never in a log, and it is still trivially recoverable from the archive, because the archive contains the process&rsquo;s anonymous memory verbatim.</p>
+  <p>Everything the process had in memory is in there: decrypted payloads, session tokens, private keys it loaded, the contents of every Secret it read, and anything a user typed into it.</p>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 300" role="img" aria-label="A secret travels from a Kubernetes Secret into an environment variable and into process memory, appearing in neither the logs nor the pod spec, but landing in both the dumped OCI spec and the memory pages inside the checkpoint archive">
+  <defs><marker id="e1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="e1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--archive)"/></marker></defs>
+
+  <rect x="16" y="60" width="150" height="52" rx="5" fill="var(--declared-soft)" stroke="var(--declared)" stroke-width="1.5"/>
+  <text x="91" y="82" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Secret object</text>
+  <text x="91" y="100" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--declared)">RBAC-protected</text>
+
+  <line x1="170" y1="86" x2="212" y2="86" stroke="currentColor" stroke-width="1.5" marker-end="url(#e1)"/>
+  <rect x="216" y="60" width="150" height="52" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="291" y="82" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">env var</text>
+  <text x="291" y="100" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">secretKeyRef</text>
+
+  <line x1="370" y1="86" x2="412" y2="86" stroke="currentColor" stroke-width="1.5" marker-end="url(#e1)"/>
+  <rect x="416" y="60" width="164" height="52" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="498" y="82" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">process memory</text>
+  <text x="498" y="100" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">held in a variable</text>
+
+  <rect x="16" y="146" width="350" height="58" rx="5" fill="var(--panel)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="191" y="168" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)" font-weight="600">where an operator looks</text>
+  <text x="191" y="188" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">pod logs: <tspan font-weight="600">0</tspan>&#9;&#9;pod spec: <tspan font-weight="600">0</tspan></text>
+
+  <line x1="498" y1="116" x2="498" y2="152" stroke="var(--archive)" stroke-width="2" marker-end="url(#e1a)"/>
+  <text x="540" y="138" font-size="10.5" font-family="var(--mono)" fill="var(--archive)">one POST</text>
+
+  <rect x="416" y="156" width="448" height="104" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="2"/>
+  <text x="640" y="178" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)" font-weight="600">the checkpoint archive, mode 0600, root:root</text>
+  <text x="432" y="202" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">checkpoint/pages-1.img</text>
+  <text x="700" y="202" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">&#8592; the memory itself</text>
+  <text x="432" y="224" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">spec.dump</text>
+  <text x="700" y="224" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">&#8592; the container&#8217;s env</text>
+  <text x="432" y="248" font-size="10.5" font-family="var(--mono)" fill="var(--archive)">recoverable with: strings | grep</text>
+
+  <text x="16" y="286" font-size="11" font-family="var(--mono)" fill="var(--ink)">the Secret&#8217;s RBAC protects the <tspan font-weight="600">object</tspan>. Nothing carries that protection into the archive.</text>
+</svg>
+</div>
+<figcaption><b>The access control does not travel with the data.</b> Reading the Secret object requires RBAC on Secrets. Reading the same bytes out of a checkpoint requires only the ability to read a file on a node, a completely different, and usually much larger, set of people.</figcaption>
+</figure>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>Two places, for two different reasons</h2>
+<ul>
+<li><strong><code>checkpoint/pages-1.img</code></strong>: the process&rsquo;s anonymous memory, dumped verbatim. This is unavoidable: capturing memory is the entire point of a checkpoint. Any secret a process has ever loaded and not overwritten is a candidate.</li>
+<li><strong><code>spec.dump</code></strong>: the container&rsquo;s dumped OCI specification, which includes its <strong>environment variables</strong>. This one catches people out, because it means a secret is in the archive even if the process never read the variable.</li>
+</ul>
+
+<div class="note">
+  <span class="lab">A consequence for the restore path</span>
+  <p>Because <code>spec.dump</code> carries the environment, the OCI image you build in chapter 03 to restore a container <em>also</em> carries it. If that image is pushed to a registry (which is the natural way to move a checkpoint between nodes), the secret goes with it, into a system that usually has broader read access than either the node or the Secret.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>Who can create one, and who can read one</h2>
+<p>Two separate questions, with two separate answers, and the gap between them is the interesting part.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Action</th><th>What it requires</th><th>Typically held by</th></tr></thead>
+<tbody>
+<tr><td><strong>Create a checkpoint</strong></td><td><code>create</code> on the <code>nodes/checkpoint</code> subresource, via the kubelet&rsquo;s authorization webhook</td><td>Nobody by default: must be granted explicitly (chapter 01)</td></tr>
+<tr><td><strong>Read the archive</strong></td><td>Read access to a <code>0600 root:root</code> file under <code>/var/lib/kubelet/checkpoints/</code></td><td>Anyone with root on the node: node admins, privileged DaemonSets, anything that can mount the host filesystem</td></tr>
+<tr><td><strong>Read the Secret it contains</strong></td><td>Nothing further: it is plain bytes in the file</td><td>As above</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the permission that matters is not the API one</span>
+  <p>The RBAC on <code>nodes/checkpoint</code> is a real control and it is off by default, which is good. But it governs <em>creation</em>. Once an archive exists it is an ordinary file, and its protection is filesystem permissions on the node, which a privileged pod with a <code>hostPath</code> mount already has.</p>
+  <p>So the exposure is: a workload that could not read a Secret through the API can read it out of a checkpoint of a pod that could. Checkpoints should be treated as an escalation path, and cleaned up rather than left lying in <code>/var/lib/kubelet/checkpoints/</code>.</p>
+</div>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>This is what &ldquo;forensic&rdquo; was telling you</h2>
+<p>The feature&rsquo;s name is not decoration. KEP-2008 is <em>Forensic Container Checkpointing</em>, and forensics is the discipline of extracting evidence from a system without the system&rsquo;s cooperation. A tool built for that purpose is, by construction, a tool that extracts everything.</p>
+<p>Chapter 01 showed the checkpoint is non-destructive: the container keeps running and nothing in it is notified. That is also a forensic property: the point is to take a copy without tipping off whatever is inside. It is worth stating plainly that the same property makes the operation invisible to the workload&rsquo;s own audit trail.</p>
+<div class="note">
+  <span class="lab">Where it does leave a trace</span>
+  <p>The request is authorized through the API server, so a <code>create</code> on <code>nodes/checkpoint</code> is an auditable event in the API server&rsquo;s audit log, and CRI-O logs <code>Checkpointing container: &lt;id&gt;</code> to the node journal. Both were observed on this lab. The workload sees nothing; the cluster does, provided audit logging is on and the node journal is shipped.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>What to actually do about it</h2>
+<ul>
+<li><strong>Treat the grant as sensitive.</strong> <code>create</code> on <code>nodes/checkpoint</code> is effectively &ldquo;read the memory of any pod on this node&rdquo;. Scope it, and prefer granting it temporarily for an investigation.</li>
+<li><strong>Treat the archive as a memory dump.</strong> Same handling as a core dump: restricted storage, short retention, deliberate deletion. It is not a backup artifact.</li>
+<li><strong>Do not push checkpoint images to shared registries</strong> without accepting that the environment and memory travel with them.</li>
+<li><strong>Audit the creation.</strong> The API-server audit event is the reliable signal; the file appearing on a node is not something the cluster will tell you about.</li>
+<li><strong>Remember it works on any pod on the node</strong>, not only ones you own. Namespace boundaries do not constrain it: the subresource is on the <em>node</em>.</li>
+</ul>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<div class="links">
+  <a class="res" href="https://kubernetes.io/blog/2023/03/10/forensic-container-analysis/"><span class="t"><span class="badge b-src">article</span>Forensic container analysis</span><span class="m">kubernetes.io · 2023-03-10 · analysing an archive: the intended use of what §02 does</span></a>
+  <a class="res" href="https://github.com/checkpoint-restore/checkpointctl"><span class="t"><span class="badge b-src">tool</span>checkpointctl</span><span class="m">inspect archives properly instead of by grep</span></a>
+  <a class="res" href="https://criu.org/Images"><span class="t"><span class="badge b-src">primary</span>CRIU image format</span><span class="m">what <code>pages-*.img</code> actually is</span></a>
+  <a class="res" href="https://kubernetes.io/docs/concepts/configuration/secret/#security-properties"><span class="t"><span class="badge b-src">docs</span>Kubernetes Secrets: security properties</span><span class="m">what the Secret guarantees, and where those guarantees end</span></a>
+  <a class="res" href="https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/"><span class="t"><span class="badge b-src">docs</span>Auditing</span><span class="m">where the checkpoint request shows up</span></a>
+  <a class="res" href="https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/2008-forensic-container-checkpointing"><span class="t"><span class="badge b-src">KEP</span>KEP-2008</span><span class="m">the security considerations section is worth reading alongside this chapter</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> that the value is absent from logs and spec but present in <code>pages-1.img</code> and <code>spec.dump</code>; that mode is 0600 root:root; that plain <code>strings</code> recovers it.</li>
+<li><strong>Run-specific:</strong> the byte count (870,400), the canary string itself, and which numbered pages image holds it: that depends on the process&rsquo;s memory layout.</li>
+</ul>
+<h3>Scope and honesty about the test</h3>
+<ul>
+<li>The canary is <strong>synthetic</strong>, generated for this experiment. No real credential was used anywhere in this set.</li>
+<li>The workload holds the secret in a live variable and never zeroes it. A program that overwrites a secret after use would reduce, though not reliably eliminate, its presence in the dump: memory may still hold copies. That was <strong>not</strong> tested.</li>
+<li>Only an environment-variable secret was tested. A secret mounted as a file would additionally appear in <code>rootfs-diff.tar</code> or via the mount; not measured.</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>Encryption at rest.</strong> Nothing here encrypts the archive, and no option to do so was found in the chain examined in chapter 02. Absence of evidence: it was not exhaustively searched.</li>
+<li><strong>The audit event itself.</strong> API-server audit logging was not enabled on this lab; the claim that the request is auditable follows from it being an authorization decision at the API server, and from the observed CRI-O journal line. The audit record was not inspected.</li>
+<li><strong>Whether any policy engine blocks it.</strong> Admission controllers do not see this: it is a kubelet endpoint, not an API-server write. Not tested against a policy engine.</li>
+</ul>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">A platform engineer asks for checkpoint permission so they can debug a crashing pod. What do you need to tell them before granting it?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The grant is on <code>nodes/checkpoint</code>: it covers every pod on the node, not just theirs</li>
+    <li>The resulting archive contains process memory, so any Secret those pods loaded is in it</li>
+    <li>The environment is also captured in <code>spec.dump</code>, even if unread by the process</li>
+    <li>Scope and time-bound the grant; treat archives like core dumps</li>
+    <li class="honest">The honest half: it is a genuinely good debugging tool and refusing outright is not the answer. The ask is legitimate, the blast radius just is not what the requester thinks</li>
+  </ul>
+  <p class="ref">check against §04</p>
+</div>
+
+<div class="drill">
+  <p class="q">Your secrets are in a Kubernetes Secret with tight RBAC. Does checkpointing change your exposure?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Yes: the RBAC protects the object, not the bytes once they reach a process</li>
+    <li>Measured: 0 occurrences in logs and spec, 2 in the archive, recovered with <code>strings</code></li>
+    <li>Reading the archive needs node root, not Secret RBAC: a different and usually wider group</li>
+    <li class="honest">The honest half: this is not unique to checkpointing. A core dump or a node-level memory read has the same property. What is new is that Kubernetes now has an <em>API</em> that produces one on demand</li>
+  </ul>
+  <p class="ref">check against §02 and §04</p>
+</div>
+
+<div class="drill">
+  <p class="q">Why does the environment end up in the archive even for a process that never reads it?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li><code>spec.dump</code> is the container&rsquo;s OCI spec, and env vars are part of it</li>
+    <li>So it is captured as configuration, independently of memory</li>
+    <li>That means it also rides along in any restore image built from the archive</li>
+    <li class="honest">The honest half: this is necessary. A restore has to recreate the container&rsquo;s configuration, and the environment is part of that. It is a real consequence</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">Can a workload tell that it has been checkpointed?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>No: it is frozen and thawed; no restart, no signal, no event delivered to it</li>
+    <li>That invisibility is deliberate; the use case is forensic</li>
+    <li>The cluster can see it: an authorization decision at the API server, and a CRI-O journal line</li>
+    <li class="honest">The honest half: the process does experience a pause, so a workload watching its own clock could infer something happened, but nothing tells it what</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 05 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  Reproduce: <code>bash demos/scripts/secret-in-archive.sh</code> &nbsp;·&nbsp; the canary value is synthetic</p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

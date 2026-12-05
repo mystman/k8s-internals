@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Cache You Read From</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: The Cache You Read From -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Event-Driven Machine &nbsp;·&nbsp; Chapter 03 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>The Cache You Read From</h1>
+  <p class="thesis">Two thousand <code>Lister</code> reads cost <strong>zero API calls</strong>; the same two thousand reads through the typed client cost <strong>two thousand</strong>. That is the trade the Lister exists to make, and the price is paid in the other direction: the ten-hour resync everyone treats as a safety net never contacts the API server at all. Measured here, three of four resync callbacks handed the handler <strong>the identical pointer on both sides</strong>, and the most widely used predicate in controller-runtime discards exactly those.</p>
+  <p class="provenance">measured on go1.27.1 darwin/arm64 (Apple silicon)<br>client-go v0.37.0 &nbsp;·&nbsp; controller-runtime v0.25.0 &nbsp;·&nbsp; Kubernetes v1.37.0 baseline<br>mode A: API calls counted via the fake clientset's action recorder; predicate behaviour executed directly</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;Counting the API calls</a>
+    <a href="#s2">02 &nbsp;Writes bypass the cache</a>
+    <a href="#s3">03 &nbsp;The resync that doesn't</a>
+    <a href="#s4">04 &nbsp;The predicate that eats it</a>
+    <a href="#s5">05 &nbsp;What upstream says to do</a>
+    <a href="#s6">06 &nbsp;Further reading</a>
+    <a href="#s7">07 &nbsp;Closing note</a>
+    <a href="#s8">08 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>Counting the <span class="keep-case">API</span> calls</h2>
+<p>The Lister is a read-only typed accessor over the Indexer. In controller-runtime the same role is played by the client the manager hands you, which is why many people have never typed the word <em>Lister</em> and use one on every line of their reconciler. The claim worth testing is not that this is faster: it is that it does not talk to the API server <em>at all</em>.</p>
+<p>The fake clientset records every action it receives, which makes that directly countable.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/cache-vs-apiserver · 2000 reads each way</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>API actions after informer startup, settled: <b>2</b>
+   list configmaps
+   watch configmaps
+
+                                reads    API actions     total time
+Lister (local cache)             2000              <b>0</b>          309&#181;s
+typed client (API server)        2000           <b>2000</b>         4.07ms
+
+per-read: lister 154ns   client 2.035&#181;s   ratio 13x</pre>
+  <div class="cmd">go run ./03-listers/demos/cache-vs-apiserver</div>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>An informer costs <strong>exactly two API calls</strong> for its entire lifetime: one <code>list</code> to prime the cache and one <code>watch</code> to keep it current. Every subsequent read (2000 of them here, and millions over a controller's life) costs nothing on the wire.</p>
+  <p>That is the whole reason a cluster with hundreds of controllers does not melt its own control plane. It is also why <code>MaxConcurrentReconciles</code> is safe to raise: more workers means more cache reads, not more API load.</p>
+</div>
+
+<div class="note">
+  <span class="lab">Do not quote the 13&#215;</span>
+  <p>Both sides of that ratio ran against an <em>in-process fake</em>. The &ldquo;API server&rdquo; here is a map behind a mutex: no network, no TLS, no authentication, no etcd. A real API server read costs milliseconds, not two microseconds, so the true ratio is larger by three or four orders of magnitude. The <strong>0 versus 2000</strong> is the durable finding; the timing ratio drastically understates reality and should not be repeated as a number.</p>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 258" role="img" aria-label="Two thousand reads through the Lister produce zero API actions beyond the informer's one list and one watch, while two thousand reads through the typed client produce two thousand actions">
+  <defs><marker id="c1t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="c1e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <rect x="686" y="28" width="170" height="196" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="771" y="52" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">API server</text>
+
+  <rect x="20" y="40" width="150" height="52" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="95" y="62" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">reconciler</text>
+  <text x="95" y="80" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">2000 Get() via Lister</text>
+
+  <line x1="174" y1="66" x2="246" y2="66" stroke="var(--level)" stroke-width="2" marker-end="url(#c1t)"/>
+  <rect x="250" y="40" width="164" height="52" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="332" y="70" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Indexer (memory)</text>
+
+  <line x1="418" y1="66" x2="500" y2="66" stroke="var(--level)" stroke-width="2"/>
+  <line x1="500" y1="56" x2="500" y2="76" stroke="var(--level)" stroke-width="3"/>
+  <line x1="492" y1="57" x2="508" y2="75" stroke="var(--level)" stroke-width="2"/>
+  <line x1="508" y1="57" x2="492" y2="75" stroke="var(--level)" stroke-width="2"/>
+  <text x="516" y="62" font-size="11.5" font-family="var(--mono)" fill="var(--level)" font-weight="600">0 API actions</text>
+  <text x="516" y="80" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">never reaches the wire</text>
+
+  <rect x="250" y="112" width="164" height="52" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="332" y="134" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reflector</text>
+  <text x="332" y="151" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">once, at startup</text>
+  <path d="M332 110 L332 96" fill="none" stroke="var(--level)" stroke-width="1.5" marker-end="url(#c1t)"/>
+  <line x1="418" y1="138" x2="680" y2="138" stroke="currentColor" stroke-width="1.5" marker-end="url(#c1t)"/>
+  <text x="520" y="130" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">2 actions total</text>
+  <text x="520" y="154" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1 list + 1 watch, for the process lifetime</text>
+
+  <rect x="20" y="184" width="150" height="52" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="95" y="206" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">reconciler</text>
+  <text x="95" y="224" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">2000 Get() via client</text>
+  <line x1="174" y1="210" x2="680" y2="210" stroke="var(--edge)" stroke-width="2" marker-end="url(#c1e)"/>
+  <text x="420" y="202" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">2000 API actions</text>
+  <text x="420" y="228" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">one round trip per read, per worker, per controller</text>
+</svg>
+</div>
+<figcaption><b>The Reflector pays once so every reader pays nothing.</b> The upper path terminates in memory: the crossed arrow is the API call that never happens. The lower path is what the same code costs if you reach for the typed client out of habit, multiplied by every worker in every controller in the cluster.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>Writes bypass the cache entirely</h2>
+<p>Reads are served locally. Writes are not: they go straight to the API server, and the only path by which a write becomes visible to your own cache is the watch stream coming back. That is a loop through the network.</p>
+<p>Measuring the latency of that loop against a fake clientset is useless, because the fake delivers watch events in microseconds; an attempt to measure read-after-write staleness this way returned <strong>0% stale across 200 trials</strong>, which says everything about the test double and nothing about Kubernetes. The structural fact is better shown deterministically: cut the watch, then write.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/stale-cache · watch stopped, then one write</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>after initial sync                 cache=original   api-server=original   AGREE
+
+-&gt; stopping the watch (simulates a dropped connection / partition)
+-&gt; Update() returned successfully
+
+t+0s after the write               cache=original   api-server=updated    <i>*** DIVERGED ***</i>
+t+100ms after the write            cache=original   api-server=updated    <i>*** DIVERGED ***</i>
+t+1s after the write               cache=original   api-server=updated    <i>*** DIVERGED ***</i></pre>
+  <div class="cmd">go run ./03-listers/demos/stale-cache</div>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 250" role="img" aria-label="A write travels directly to the API server; the only route back into the local cache is the watch stream, so cutting the watch leaves the cache permanently diverged while writes keep succeeding">
+  <defs><marker id="c2e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker>
+  <marker id="c2t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <rect x="20" y="96" width="152" height="56" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="96" y="128" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">your reconciler</text>
+
+  <path d="M176 112 L400 60 L690 60" fill="none" stroke="var(--edge)" stroke-width="2" marker-end="url(#c2e)"/>
+  <text x="400" y="46" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">Update(): direct, synchronous, succeeds</text>
+
+  <rect x="694" y="34" width="164" height="52" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="776" y="58" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">API server</text>
+  <text x="776" y="76" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">n = updated</text>
+
+  <path d="M694 108 L470 108" fill="none" stroke="var(--level)" stroke-width="2" stroke-dasharray="6 4"/>
+  <line x1="470" y1="98" x2="470" y2="118" stroke="var(--warn)" stroke-width="3.5"/>
+  <line x1="460" y1="99" x2="480" y2="117" stroke="var(--warn)" stroke-width="2.5"/>
+  <line x1="480" y1="99" x2="460" y2="117" stroke="var(--warn)" stroke-width="2.5"/>
+  <text x="580" y="100" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">watch stream: the only way back</text>
+  <text x="470" y="136" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--warn)">cut</text>
+
+  <path d="M440 108 L250 108 L250 150" fill="none" stroke="var(--level)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#c2t)"/>
+  <rect x="168" y="154" width="164" height="56" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="250" y="178" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Indexer (cache)</text>
+  <text x="250" y="196" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">n = original</text>
+
+  <path d="M164 182 L110 182 L110 156" fill="none" stroke="var(--level)" stroke-width="2" marker-end="url(#c2t)"/>
+  <text x="96" y="176" font-size="10.5" font-family="var(--mono)" text-anchor="end" fill="var(--level)">Get()</text>
+
+  <text x="20" y="238" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">the write path and the read path are different circuits: nothing you write ever enters your cache directly</text>
+</svg>
+</div>
+<figcaption><b>Two separate circuits.</b> The write leaves and never comes back except by the dashed route. Cut that route and the reconciler keeps reading <code>original</code> forever while the cluster holds <code>updated</code>: the write did not fail, and no error was returned anywhere.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">What this does and does not model</span>
+  <p>A real Reflector would notice the broken watch and relist, repairing the divergence. That recovery is the subject of chapter 02. This demo removes the recovery deliberately to isolate the structural point. What it models faithfully is the <em>direction of data flow</em>; what it does not model is how long a real cluster leaves you diverged, which the fake is far too fast to show.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The resync that does not resync</h2>
+<p>Most engineers carry a belief that the periodic resync repairs a cache that has drifted from the server. The source says otherwise in a single sentence, and it is worth reading to the end of the comment before trusting the mechanism.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>controller-runtime v0.25.0 · pkg/cache/cache.go · on SyncPeriod</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// SyncPeriod will locally trigger an artificial Update event with the same
+// object in both ObjectOld and ObjectNew for everything that is in the
+// cache.
+//
+// Predicates or Handlers that expect ObjectOld and ObjectNew to be different
+// (such as GenerationChangedPredicate) will filter out this event, preventing
+// it from triggering a reconciliation.
+<b>// SyncPeriod does not sync between the local cache and the server.</b></pre>
+</div>
+
+<p>&ldquo;The same object in both&rdquo; is a strong claim, and it is testable. Running an informer with a resync period and comparing the two arguments handed to every <code>OnUpdate</code>:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/resync-replay · 1 s resync, one genuine change, 3.5 s observation</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>resync period                      : 1s
+OnUpdate invocations               : 4
+  ... with a genuine payload change: <b>1</b>
+  ... with old payload == new      : <b>3</b>   &lt;- resync replays
+  ... where old and new are the SAME pointer: <b>3</b></pre>
+  <div class="cmd">go run ./03-listers/demos/resync-replay</div>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>Not merely equal: <strong>the same pointer</strong>. Three of the four callbacks received one object address in both <code>ObjectOld</code> and <code>ObjectNew</code>. There is no version comparison a handler could make that would distinguish them, because there are not two objects.</p>
+  <p>A resync is a replay of what the cache already holds. It issues no request, so it cannot discover an object the cache never learned about, and it cannot repair a value that drifted. Its actual purpose, per the same doc comment, is narrow: insurance against a bug in the controller or in controller-runtime that drops a requeue.</p>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 246" role="img" aria-label="A resync loops from the indexer back into the event handlers without contacting the API server, passing the identical object pointer as both old and new">
+  <defs><marker id="c3t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <rect x="660" y="86" width="196" height="62" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="758" y="112" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">API server</text>
+  <text x="758" y="132" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">not contacted</text>
+
+  <rect x="28" y="86" width="176" height="62" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="116" y="112" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Indexer</text>
+  <text x="116" y="131" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">everything currently held</text>
+
+  <path d="M208 100 L300 100" stroke="var(--level)" stroke-width="2" marker-end="url(#c3t)"/>
+  <path d="M208 134 L300 134" stroke="var(--level)" stroke-width="2" marker-end="url(#c3t)"/>
+  <text x="254" y="92" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">obj</text>
+  <text x="254" y="156" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">obj</text>
+
+  <rect x="304" y="70" width="212" height="94" rx="5" fill="var(--panel)" stroke="var(--level)" stroke-width="2"/>
+  <text x="410" y="94" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">handler.OnUpdate</text>
+  <text x="410" y="118" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">ObjectOld = 0xc0004a</text>
+  <text x="410" y="136" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">ObjectNew = 0xc0004a</text>
+  <text x="410" y="155" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">same pointer &#183; measured 3 of 4</text>
+
+  <path d="M116 84 C116 30, 410 30, 410 66" fill="none" stroke="var(--level)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#c3t)"/>
+  <text x="263" y="26" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">every SyncPeriod: a local loop, entirely inside the process</text>
+
+  <line x1="520" y1="117" x2="600" y2="117" stroke="var(--ink-3)" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <line x1="612" y1="106" x2="612" y2="128" stroke="var(--warn)" stroke-width="3"/>
+  <line x1="602" y1="107" x2="622" y2="127" stroke="var(--warn)" stroke-width="2.2"/>
+  <line x1="622" y1="107" x2="602" y2="127" stroke="var(--warn)" stroke-width="2.2"/>
+  <text x="566" y="146" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--warn)">no request</text>
+
+  <text x="28" y="200" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">consequence: a resync cannot discover an object the cache never held, and cannot correct one that drifted</text>
+  <text x="28" y="222" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">default SyncPeriod is 10 hours with 10% jitter; client-go enforces a 1 s floor on informer resync</text>
+</svg>
+</div>
+<figcaption><b>The loop closes inside the process.</b> The dashed arc is the entire resync mechanism: read the Indexer, hand each object to the handlers twice. The crossed link on the right is the request it never makes, which is why it is not, and cannot be, a defence against a stale cache.</figcaption>
+</figure>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The predicate that eats your backstop</h2>
+<p>The doc comment names the consequence explicitly, and it lands on the single most commonly added predicate in controller-runtime. <code>GenerationChangedPredicate</code> exists to suppress reconciles caused by status-only writes. A resync event, having identical old and new, is indistinguishable from a no-op, so it is dropped.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/resync-replay · calling the predicate directly</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>GenerationChangedPredicate.Update(resync event, old==new) = <b>false</b>   &lt;- filtered out
+GenerationChangedPredicate.Update(real change, gen 7-&gt;8)  = <b>true</b></pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the combination that bites</span>
+  <p>Each of these is individually reasonable. Adding <code>GenerationChangedPredicate</code> to avoid status-write reconcile storms is standard advice. Lowering <code>SyncPeriod</code> from ten hours to something shorter, believing it a safety net, is common. Together, <strong>the safety net is removed entirely and nothing reports it</strong>: the resync fires on schedule, the predicate discards it, and the reconciler is never called.</p>
+  <p>The failure is silent in the worst way: the timer keeps firing, so any metric counting resync events still moves.</p>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 230" role="img" aria-label="A resync event reaches GenerationChangedPredicate and is discarded because old and new are identical, so the reconciler is never invoked, while a genuine generation change passes through">
+  <defs><marker id="c4t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="c4e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <rect x="20" y="30" width="196" height="56" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="118" y="52" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">resync event</text>
+  <text x="118" y="70" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">old == new (same pointer)</text>
+
+  <rect x="20" y="132" width="196" height="56" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="118" y="154" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">real change</text>
+  <text x="118" y="172" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">generation 7 &#8594; 8</text>
+
+  <line x1="220" y1="58" x2="298" y2="90" stroke="var(--edge)" stroke-width="2" marker-end="url(#c4e)"/>
+  <line x1="220" y1="160" x2="298" y2="128" stroke="var(--level)" stroke-width="2" marker-end="url(#c4t)"/>
+
+  <rect x="302" y="78" width="196" height="62" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="2"/>
+  <text x="400" y="102" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">GenerationChanged</text>
+  <text x="400" y="119" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Predicate</text>
+  <text x="400" y="134" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">old.Generation != new.Generation</text>
+
+  <line x1="502" y1="96" x2="566" y2="96" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="566" y1="86" x2="566" y2="106" stroke="var(--edge)" stroke-width="3"/>
+  <line x1="558" y1="87" x2="574" y2="105" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="574" y1="87" x2="558" y2="105" stroke="var(--edge)" stroke-width="2"/>
+  <text x="584" y="92" font-size="12" font-family="var(--mono)" fill="var(--edge)" font-weight="600">false: dropped</text>
+  <text x="584" y="110" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">the backstop never reaches the queue</text>
+
+  <line x1="502" y1="124" x2="700" y2="124" stroke="var(--level)" stroke-width="2" marker-end="url(#c4t)"/>
+  <text x="600" y="116" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">true</text>
+  <rect x="704" y="100" width="152" height="48" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="780" y="129" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reconcile</text>
+
+  <text x="20" y="216" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">if you lowered SyncPeriod expecting a safety net, this is the branch it takes: on schedule, and silently</text>
+</svg>
+</div>
+<figcaption><b>The backstop and the filter are on the same wire.</b> The predicate cannot tell a resync from a no-op write, because by construction there is nothing to tell apart. Every resync takes the upper branch.</figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>What upstream says to do instead</h2>
+<p>The same doc comment that removes the illusion also states the remedy, and it is not to lower the global period.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>controller-runtime v0.25.0 · pkg/cache/cache.go · on SyncPeriod</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// If you want
+// 1. to insure against missed watch events, or
+// 2. to poll services that cannot be watched,
+// then we recommend that, instead of changing the default period, the
+// controller requeue, with a constant duration `t`, whenever the controller
+// is "done" with an object, and would otherwise not requeue it, i.e., we
+// recommend the `Reconcile` function return <b>`reconcile.Result{RequeueAfter: t}`</b>,
+// instead of `reconcile.Result{}`.</pre>
+</div>
+
+<p>The difference is not cosmetic. <code>SyncPeriod</code> is one global timer that replays the cache through the predicate chain. <code>RequeueAfter</code> is a per-object schedule that puts a key on the workqueue directly, downstream of every predicate, and therefore cannot be filtered out by one.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 224" role="img" aria-label="SyncPeriod enters upstream of the predicate chain and can be filtered out, while RequeueAfter enqueues a key directly downstream of predicates and cannot be">
+  <defs><marker id="c5t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="c5e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <rect x="20" y="28" width="164" height="52" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="102" y="50" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">SyncPeriod</text>
+  <text x="102" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">global, 10h default</text>
+
+  <line x1="188" y1="54" x2="266" y2="54" stroke="var(--edge)" stroke-width="2" marker-end="url(#c5e)"/>
+  <rect x="270" y="28" width="150" height="52" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="345" y="58" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">predicates</text>
+  <line x1="424" y1="54" x2="484" y2="54" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="484" y1="44" x2="484" y2="64" stroke="var(--edge)" stroke-width="3"/>
+  <line x1="476" y1="45" x2="492" y2="63" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="492" y1="45" x2="476" y2="63" stroke="var(--edge)" stroke-width="2"/>
+  <text x="502" y="58" font-size="11" font-family="var(--mono)" fill="var(--edge)">filterable here</text>
+
+  <rect x="640" y="80" width="150" height="52" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="715" y="110" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">workqueue</text>
+  <rect x="640" y="156" width="150" height="48" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="715" y="185" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reconcile</text>
+  <line x1="715" y1="136" x2="715" y2="152" stroke="currentColor" stroke-width="1.5" marker-end="url(#c5t)"/>
+
+  <rect x="20" y="156" width="164" height="48" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="102" y="176" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">RequeueAfter: t</text>
+  <text x="102" y="194" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">per object, you choose t</text>
+  <path d="M188 180 L620 180 L620 120 L634 110" fill="none" stroke="var(--level)" stroke-width="2" marker-end="url(#c5t)"/>
+  <text x="392" y="172" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">straight onto the queue: no predicate in the path</text>
+</svg>
+</div>
+<figcaption><b>Entry point decides survivability.</b> <code>SyncPeriod</code> enters as an event and must survive the predicate chain. <code>RequeueAfter</code> enters as a key already past it. That is why the recommendation is a per-reconciler return value.</figcaption>
+</figure>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>Further reading</h2>
+<p>All links returned HTTP 200 on 2026-09-11 unless noted.</p>
+
+<div class="links">
+  <a class="res" href="https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/cache"><span class="t"><span class="badge b-src">godoc</span>controller-runtime · pkg/cache</span><span class="m">pkg.go.dev · the SyncPeriod comment quoted here, in published form</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2026/07/29/controller-runtime-cache-explained/"><span class="t"><span class="badge b-src">article</span>How the controller-runtime Cache Actually Works</span><span class="m">kubernetes.io · 2026-07-29 · &ldquo;writes go straight to the API server, not through the cache&rdquo;</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2026/04/28/kubernetes-v1-36-staleness-mitigation-for-controllers/"><span class="t"><span class="badge b-src">article</span>v1.36: Staleness Mitigation for Controllers</span><span class="m">kubernetes.io · 2026-04-28 · what upstream is doing about the window in §02</span></a>
+  <a class="res" href="https://render.com/blog/kubernetes-informers"><span class="t"><span class="badge b-src">article</span>Kubernetes Informers are so easy&hellip; to misuse!</span><span class="m">Render · cache-shape and memory traps in production</span></a>
+  <a class="res" href="https://book.kubebuilder.io/architecture"><span class="t"><span class="badge b-book">book</span>Kubebuilder Book · Architecture</span><span class="m">where the Cache sits relative to Client, Controller and Reconciler</span></a>
+  <a class="res" href="https://github.com/kubernetes/community/blob/master/contributors/devel/sig-api-machinery/controllers.md"><span class="t"><span class="badge b-src">primary</span>Writing Controllers</span><span class="m">&ldquo;Wait for your secondary caches&rdquo; and &ldquo;never mutate original objects&rdquo;: both about this cache</span></a>
+  <a class="res" href="https://lairdnelson.wordpress.com/2018/01/07/understanding-kubernetes-tools-cache-package-part-1/"><span class="t"><span class="badge b-src">series</span>Understanding tools/cache, part 1</span><span class="m">Laird Nelson · Store, Indexer and Lister relationships in detail</span></a>
+  <a class="res" href="https://www.oreilly.com/library/view/kubernetes-patterns-2nd/9781098131678/"><span class="t"><span class="badge b-book">book</span>Kubernetes Patterns, 2nd ed.</span><span class="m">Ibryam &amp; Huß · the Controller and Operator pattern chapters <em>(publisher blocks automated requests; not machine-verified)</em></span></a>
+  <a class="res" href="https://speakerdeck.com/thockin/edge-vs-level-triggered-logic"><span class="t"><span class="badge b-vid">slides</span>Edge vs. Level triggered logic</span><span class="m">Tim Hockin · why a stale cache is survivable at all</span></a>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> 2 API actions for informer startup; <strong>0</strong> actions for any number of Lister reads; the cache/server divergence persisting indefinitely once the watch is cut; resync passing the same pointer as both arguments; <code>GenerationChangedPredicate</code> returning <code>false</code> on a resync event.</li>
+<li><strong>Run-specific:</strong> all timings (309&nbsp;µs, 4.07&nbsp;ms, the 13&times; ratio) and the exact count of resync callbacks observed in a fixed sleep window: 4 here, but a timing race with the 1&nbsp;s resync tick.</li>
+</ul>
+<h3>Traps this chapter fell into</h3>
+<ul>
+<li><strong>A miscounted API action.</strong> The first run of <code>cache-vs-apiserver</code> attributed <strong>1</strong> action to the Lister loop. Investigating showed it was the informer's <code>watch</code> registering asynchronously after <code>WaitForCacheSync</code> returned. A 250&nbsp;ms settle before baselining makes it a clean 0, and the demo now prints any unexpected action rather than hiding it.</li>
+<li><strong>A measurement that was too good.</strong> Read-after-write staleness measured <strong>0% across 200 trials</strong> with a p50 catch-up of 1&nbsp;µs. That is the fake clientset being in-process, not Kubernetes being strongly consistent. The claim was demoted rather than published, and &sect;02 uses the deterministic cut-watch demo instead.</li>
+<li><strong>A resync period that was silently changed.</strong> Asking for 300&nbsp;ms produced <code>"Warning: resync period is too small. Changing it to the minimum allowed value" minimumResyncPeriod="1s"</code>. The demo now requests 1&nbsp;s so the number on the page is the number in effect.</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>Real staleness latency.</strong> Not measurable with this harness. See above. The kubernetes.io staleness post is cited as rung 3 for the existence of the window, not for any duration.</li>
+<li><strong>controller-runtime's own client.</strong> &sect;01 measures a client-go Lister. The controller-runtime cache-backed client documents the same split (<code>Options.Cache.Reader</code>, <code>DisableFor</code>, <code>Unstructured</code>) and was read, but the API-action count was not repeated through it.</li>
+<li><strong><code>EnableReadYourWritesConsistency</code>.</strong> Documented as defaulting to false and requiring the cache reader to implement <code>cacheapi.Informers</code>; read, not exercised.</li>
+<li><strong>The 10-hour default in practice.</strong> The constant <code>defaultSyncPeriod = 10 * time.Hour</code> and its 10% jitter were read from source; no run here waited ten hours.</li>
+</ul>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">Your reconciler calls <code>Get</code> forty times per invocation and runs at 50 reconciles a second. What is that costing the API server?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Nothing, if those are cache reads: measured 0 API actions for 2000 reads</li>
+    <li>An informer costs 2 calls total: one list, one watch, for the process lifetime</li>
+    <li>The cost that does scale is memory: cache size and index count</li>
+    <li class="honest">The honest half: it is zero only while the object type is cached. A type on <code>DisableFor</code>, or an unstructured read with unstructured caching off, goes to the wire every time, and that is invisible at the call site</li>
+  </ul>
+  <p class="ref">check against §01</p>
+</div>
+
+<div class="drill">
+  <p class="q">A teammate lowers <code>SyncPeriod</code> to 10 minutes &ldquo;so we recover faster from missed events.&rdquo; What do you tell them?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Resync does not contact the API server: it cannot recover a missed event or a drifted value</li>
+    <li>It replays the cache as Update with the <em>same pointer</em> on both sides</li>
+    <li>If the controller uses <code>GenerationChangedPredicate</code>, every one of those is filtered out</li>
+    <li>The upstream recommendation is <code>reconcile.Result{RequeueAfter: t}</code> per object instead</li>
+    <li class="honest">The honest half: resync is not useless: it genuinely insures against a dropped requeue caused by a bug. It is just insurance against <em>your</em> bugs</li>
+  </ul>
+  <p class="ref">check against §03, §04 and §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">You create an object and immediately list to confirm it. It is not there. Walk through what happened.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The write went to the API server directly; the read came from the local cache</li>
+    <li>The only route back into the cache is the watch stream: a network round trip</li>
+    <li>Not a bug and not an error; nothing failed</li>
+    <li>Level-triggering makes it survivable: the watch event will arrive and re-enqueue the key</li>
+    <li class="honest">The honest half: it becomes a real bug if you treat absence as &ldquo;should create&rdquo; and create twice, or as &ldquo;should delete&rdquo; and delete something live. <code>EnableReadYourWritesConsistency</code> exists for this, and defaults to off</li>
+  </ul>
+  <p class="ref">check against §02</p>
+</div>
+
+<div class="drill">
+  <p class="q">Why is <code>RequeueAfter</code> structurally different from lowering the sync period, rather than just a finer-grained version of it?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Different entry point: SyncPeriod enters as an event, upstream of predicates</li>
+    <li><code>RequeueAfter</code> enqueues a key directly, downstream of every predicate</li>
+    <li>So it cannot be filtered out by a predicate, and it is per-object rather than global</li>
+    <li class="honest">The honest half: it is also strictly more expensive: you are choosing to reconcile that object forever on a timer, so the interval is a real load decision</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Event-Driven Machine &nbsp;·&nbsp; Chapter 03 of 05 &nbsp;·&nbsp; built 2026-09-11<br>
+  Evidence trail: <code>03-listers/demos/README.md</code><br>
+  Reproduce: <code>go run ./03-listers/demos/cache-vs-apiserver</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

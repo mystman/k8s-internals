@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where It Is Going</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: Where It Is Going -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 06 &nbsp;·&nbsp; <b>documentary: mode B</b></p>
+  <h1>Where It Is Going</h1>
+  <p class="thesis">KEP-2008 targeted stable at <strong>v1.33</strong> and was last updated in <strong>February 2024</strong>. At v1.36 it is still Beta. Meanwhile a new working group was announced on <strong>2026-01-21</strong> and a pod-level checkpoint/restore KEP was created <em>the same day</em>, targeting alpha at v1.37 with a <code>RestorePod</code> RPC already merged into cri-api on master. The container-level feature did not go stable; the effort moved up a level.</p>
+  <p class="provenance">mode B: <b>no measurements on this page</b><br>every claim is quoted from a KEP file, a proto file, or a published post, with the retrieval date<br>verified against sources retrieved 2026-09-13; see <code>sources.md</code> beside this chapter</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;KEP-2008 today</a>
+    <a href="#s2">02 &nbsp;The runtime matrix</a>
+    <a href="#s3">03 &nbsp;The working group</a>
+    <a href="#s4">04 &nbsp;Pod-level work</a>
+    <a href="#s5">05 &nbsp;Not live migration</a>
+    <a href="#s6">06 &nbsp;What to watch</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2><span class="keep-case">KEP</span>-2008 as it actually stands</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/enhancements@master · keps/sig-node/2008-forensic-container-checkpointing/kep.yaml · retrieved 2026-09-13</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>title: Forensic Container Checkpointing
+kep-number: 2008
+authors: ["@adrianreber"]
+owning-sig: sig-node
+status: implementable
+creation-date: 2020-09-16
+<b>last-updated: 2024-02-08</b>
+stage: beta
+<b>latest-milestone: "v1.30"</b>
+milestone:
+  alpha: "v1.25"
+  beta: "v1.30"
+  <b>stable: "v1.33"</b></pre>
+</div>
+
+<p>Set that against the gate registry, which is what actually ships:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/kubernetes@master · pkg/features/kube_features.go · retrieved 2026-09-13</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>ContainerCheckpoint: {
+    {Version: version.MustParse("1.25"), Default: false, PreRelease: featuregate.Alpha},
+    {Version: version.MustParse("1.30"), Default: true,  PreRelease: featuregate.Beta},
+}
+<i>// no GA entry</i></pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: read the gate</span>
+  <p>The KEP says stable at 1.33. Three releases later there is still no GA entry. A KEP&rsquo;s <code>milestone</code> block records an <em>intention</em> at the time of writing; it is not updated when the intention slips. For a status question (is this GA?), the feature-gate registry is the authoritative file.</p>
+  <p>Practically: the checkpoint endpoint is on by default and usable, but it carries Beta guarantees. It can still change.</p>
+</div>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>The runtime support matrix</h2>
+<div class="tbl">
+<table>
+<thead><tr><th>Runtime</th><th><code>CheckpointContainer</code></th><th>Evidence</th></tr></thead>
+<tbody>
+<tr><td><strong>CRI-O</strong></td><td><strong>implemented</strong></td><td><code>server/container_checkpoint.go</code>, gated on <code>CheckpointContainerEnabled()</code>; exercised throughout chapters 01-05</td></tr>
+<tr><td><strong>containerd</strong></td><td><strong>not implemented</strong></td><td><code>internal/cri/server/container_checkpoint.go</code> on <code>main</code>: a 34-line file returning <code>codes.Unimplemented</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>That is the whole matrix for the runtimes examined, and it is the single most consequential fact for anyone planning around this feature: the default runtime of most clusters cannot serve it.</p>
+<div class="note">
+  <span class="lab">Movement here would be the signal</span>
+  <p>containerd tracks this work in its own issues, including one referencing the pod-level KEP below. If the 34-line stub is ever replaced, the feature becomes available to the majority of clusters overnight. Until then, &ldquo;Kubernetes supports checkpointing&rdquo; means &ldquo;Kubernetes-on-CRI-O supports checkpointing&rdquo;.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The working group</h2>
+<div class="ev">
+  <div class="ev-head"><span>kubernetes.io blog · &ldquo;Announcing the Checkpoint/Restore Working Group&rdquo; · 2026-01-21</span><span class="rung rung-3">rung 3 · official post</span></div>
+  <pre>authors : Radostin Stoyanov, Viktória Spišaková, Adrian Reber, Peter Hunt
+
+purpose : facilitate integration of checkpoint/restore capabilities into Kubernetes
+          by promoting discussion between the Kubernetes community and the CRIU ecosystem
+
+use cases listed:
+  - optimising resource use for interactive workloads (e.g. Jupyter notebooks)
+  - accelerating startup for applications with long initialisation
+  - periodic checkpointing for fault tolerance in long-running distributed workloads
+  - interruption-aware scheduling (preempt while preserving runtime state)
+  - <b>pod migration across nodes</b> for load balancing and maintenance
+  - forensic checkpointing for security incident investigation</pre>
+</div>
+<p>Only the last of those six is what the shipped feature does. The other five need a restore verb, pod-level consistency, or both, which is exactly what the next section is about.</p>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>Pod-level checkpoint/restore</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/enhancements@master · keps/sig-node/5823-pod-level-checkpoint-restore/kep.yaml · retrieved 2026-09-13</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>title: Pod-level Checkpoint/Restore
+kep-number: 5823
+owning-sig: sig-node
+status: implementable
+<b>creation-date: 2026-01-21</b>          <i>&#8592; the same day the working group was announced</i>
+stage: alpha
+latest-milestone: "v1.37"
+milestone:
+  alpha: "v1.37"</pre>
+</div>
+
+<p>The corresponding RPCs are already in cri-api on master, and their proto comments are unusually explicit about the contract:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-api@master · api.proto: not present on release-1.36</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// CheckpointPod creates a Pod-level checkpoint. ... The runtime must pause every
+// selected container before capturing any of them, keep all selected containers
+// paused until every selected container has been captured, and resume all of them
+// before returning on success, error, or deadline expiry. <b>This produces one
+// consistent pod-wide cut while ensuring the runtime never returns a frozen pod.</b>
+rpc CheckpointPod(CheckpointPodRequest) returns (CheckpointPodResponse) {}
+
+// RestorePod prepares a pod sandbox and containers from a checkpoint. ... On success,
+// every returned container must be in the CREATED state and <b>must not have executed
+// the restored process</b>; the caller invokes its pre-start hooks and then calls ...
+rpc RestorePod(RestorePodRequest) returns (RestorePodResponse) {}</pre>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 250" role="img" aria-label="Timeline showing container-level checkpointing reaching beta at 1.30 and remaining there through 1.36, while pod-level checkpoint and restore is created in January 2026 targeting alpha at 1.37">
+  <defs><marker id="f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <line x1="120" y1="200" x2="840" y2="200" stroke="var(--ink-3)" stroke-width="1.5" marker-end="url(#f1)"/>
+  <g font-family="var(--mono)" font-size="10.5" fill="var(--ink-3)" text-anchor="middle">
+    <text x="160" y="222">1.25</text><text x="280" y="222">1.30</text><text x="420" y="222">1.33</text>
+    <text x="560" y="222">1.36</text><text x="700" y="222">1.37</text>
+  </g>
+  <g stroke="var(--rule)" stroke-width="1">
+    <line x1="160" y1="60" x2="160" y2="196"/><line x1="280" y1="60" x2="280" y2="196"/>
+    <line x1="420" y1="60" x2="420" y2="196"/><line x1="560" y1="60" x2="560" y2="196"/>
+    <line x1="700" y1="60" x2="700" y2="196"/>
+  </g>
+
+  <rect x="160" y="76" width="120" height="26" rx="4" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.2"/>
+  <text x="220" y="94" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">alpha, off</text>
+  <rect x="280" y="76" width="560" height="26" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="560" y="94" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">beta, on by default: still beta today</text>
+  <text x="120" y="68" font-size="11" font-family="var(--mono)" fill="var(--ink)" font-weight="600">KEP-2008 &#183; container-level</text>
+
+  <line x1="420" y1="108" x2="420" y2="130" stroke="var(--archive)" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="420" y="126" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">-</text>
+  <text x="424" y="146" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">KEP targeted stable here; did not happen</text>
+
+  <text x="120" y="172" font-size="11" font-family="var(--mono)" fill="var(--ink)" font-weight="600">KEP-5823 &#183; pod-level</text>
+  <rect x="700" y="158" width="140" height="26" rx="4" fill="var(--declared-soft)" stroke="var(--declared)" stroke-width="1.5"/>
+  <text x="770" y="176" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">alpha target</text>
+  <text x="640" y="152" font-size="10" font-family="var(--mono)" text-anchor="end" fill="var(--declared)">created 2026-01-21 &#8594;</text>
+</svg>
+</div>
+<figcaption><b>The container-level feature stalled at beta; the work restarted a level up.</b> Note the shape of the new proposal: it names restore explicitly, and it specifies a pod-wide consistent cut: both things the current container-level path does not provide.</figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>This is not live migration, and the gap is mechanical</h2>
+<p>It is easy to read &ldquo;checkpoint and restore&rdquo; and hear &ldquo;move a running workload between machines with no downtime&rdquo;. The upstream path does not do that, and the difference is missing machinery. CRIU documents the mechanisms that live migration needs, and none of them are reachable through the CRI request described in chapter 02.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Mechanism</th><th>What it is for</th><th>In the upstream path?</th></tr></thead>
+<tbody>
+<tr><td><strong>Pre-dump / iterative migration</strong></td><td>Copy memory while the process still runs, repeatedly, so only a small final delta is copied during the freeze</td><td><strong>No.</strong> The CRI request has no pre-dump concept; one call produces one full dump</td></tr>
+<tr><td><strong>Dirty page tracking</strong></td><td>The kernel feature that makes iterative copying cheap: knowing which pages changed since last pass</td><td><strong>No.</strong> Not used; and on the lab kernel <code>criu check --all</code> reports <em>&ldquo;Dirty tracking is OFF. Memory snapshot will not work.&rdquo;</em></td></tr>
+<tr><td><strong>Page server</strong></td><td>Stream memory pages directly to another host instead of writing a file</td><td><strong>No.</strong> The request carries a <code>location</code>, a path on the node</td></tr>
+<tr><td><strong>TCP connection repair</strong></td><td>Freeze and re-establish live connections so peers do not notice (<code>--tcp-established</code>)</td><td><strong>No.</strong> No field can carry the option, and without it an established connection <em>blocks</em> the checkpoint (chapter 04)</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the honest description</span>
+  <p>What upstream provides is a <strong>cold, one-shot, node-local dump to a file</strong>, plus a userland way to start a container from that file. It is closer to <code>gcore</code> than to a hypervisor&rsquo;s live migration.</p>
+  <p>Products that do offer live migration build on the same CRIU primitives, using the published mechanisms in the table above (iterative pre-copy, a page server, connection repair), orchestrated outside Kubernetes. Nothing in this set inspects any such product; the point is only that those mechanisms are documented CRIU features which the Kubernetes CRI path does not expose.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>What to watch, concretely</h2>
+<ul>
+<li><strong>The gate registry</strong>. A GA entry appearing for <code>ContainerCheckpoint</code> in <code>kube_features.go</code> is the real status change.</li>
+<li><strong>containerd&rsquo;s 34-line file.</strong> If <code>CheckpointContainer</code> stops returning <code>Unimplemented</code>, the audience for this feature multiplies.</li>
+<li><strong>KEP-5823 reaching alpha in a release.</strong> That is when pod-level checkpoint and an actual <code>RestorePod</code> RPC become testable.</li>
+<li><strong>Whether a restore verb ever reaches the kubelet.</strong> The CRI RPC is runtime-facing; a user-facing restore would be a separate, larger decision.</li>
+<li><strong>Whether CRIU options ever become expressible.</strong> Without that, connected workloads stay outside the feature&rsquo;s reach regardless of everything else.</li>
+</ul>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<div class="links">
+  <a class="res" href="https://www.kubernetes.io/blog/2026/01/21/introducing-checkpoint-restore-wg/"><span class="t"><span class="badge b-src">article</span>Announcing the Checkpoint/Restore Working Group</span><span class="m">kubernetes.io · 2026-01-21 · the six use cases quoted in §03</span></a>
+  <a class="res" href="https://github.com/kubernetes/enhancements/issues/5823"><span class="t"><span class="badge b-src">KEP</span>KEP-5823: Pod-level Checkpoint/Restore</span><span class="m">the tracking issue; created the same day as the WG</span></a>
+  <a class="res" href="https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/2008-forensic-container-checkpointing"><span class="t"><span class="badge b-src">KEP</span>KEP-2008</span><span class="m">note its stale milestone block (§01)</span></a>
+  <a class="res" href="https://criu.org/Iterative_migration"><span class="t"><span class="badge b-src">primary</span>CRIU: Iterative migration</span><span class="m">pre-dump and repeated page copying</span></a>
+  <a class="res" href="https://criu.org/Page_server"><span class="t"><span class="badge b-src">primary</span>CRIU: Page server</span><span class="m">streaming pages to another host</span></a>
+  <a class="res" href="https://criu.org/TCP_connection"><span class="t"><span class="badge b-src">primary</span>CRIU: TCP connection</span><span class="m">connection repair, and what it requires</span></a>
+  <a class="res" href="https://criu.org/Live_migration"><span class="t"><span class="badge b-src">primary</span>CRIU: Live migration</span><span class="m">the assembled procedure, at CRIU level</span></a>
+  <a class="res" href="https://github.com/containerd/containerd/issues/10093"><span class="t"><span class="badge b-src">issue</span>containerd: restore from checkpoint</span><span class="m">where containerd tracks this work</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: this chapter has no measurements</h2>
+<p>Everything above is rung 2 or rung 3: files read at a stated commit, or published posts with dates. That is a deliberate limit, because the subject is <em>status and direction</em>, which cannot be measured on a lab.</p>
+<h3>What could not be verified</h3>
+<ul>
+<li><strong>Anything about KEP-5823&rsquo;s behaviour.</strong> It is not in a release. Its proto comments describe intended semantics; no implementation was run.</li>
+<li><strong>Whether containerd&rsquo;s stub is being worked on.</strong> The file&rsquo;s current content is verifiable; roadmap intent is not, and no claim is made about timing.</li>
+<li><strong>Any vendor&rsquo;s live-migration implementation.</strong> None was examined. §05 describes only mechanisms published by the CRIU project and shows they are not reachable through the CRI request: it does not describe how any product uses them.</li>
+<li><strong>Whether dirty page tracking is off on other kernels.</strong> The warning quoted is from this lab&rsquo;s kernel (6.8.0-139-generic, aarch64) and is not a general claim about Linux.</li>
+<li><strong>The working group&rsquo;s current activity.</strong> Only the announcement post was read; no meeting notes or subsequent output was reviewed.</li>
+</ul>
+<h3>How to re-check this chapter</h3>
+<p>Every claim here is a file you can fetch. <code>sources.md</code> beside this chapter lists each one with the exact path and the retrieval date, so a reader can re-walk the whole thing in a few minutes and see what has moved.</p>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">Is container checkpointing GA in Kubernetes?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>No: Beta since 1.30, no GA entry in the gate registry as of 1.36/master</li>
+    <li>KEP-2008&rsquo;s own file says stable at 1.33, which did not happen</li>
+    <li>The gate registry is authoritative; KEP milestone blocks are intentions, not status</li>
+    <li class="honest">The honest half: it is on by default. “Not GA” means the interface can still change under you</li>
+  </ul>
+  <p class="ref">check against §01</p>
+</div>
+
+<div class="drill">
+  <p class="q">Someone proposes using checkpoint/restore to migrate pods between nodes for maintenance. Assess it.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Upstream has no restore verb, so the return path is a build-an-image procedure</li>
+    <li>No pre-dump, no page server: one full dump to a file on the node, and a freeze for its duration</li>
+    <li>Any pod with an established TCP connection cannot be checkpointed at all</li>
+    <li>It is on the working group&rsquo;s stated use-case list, which is a fair signal it is not solved today</li>
+    <li class="honest">The honest half: for a stateless-but-slow-to-start batch workload with no open sockets, this could genuinely work now: the objection is about connected services</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">What single upstream change would most widen this feature&rsquo;s reach?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>containerd implementing <code>CheckpointContainer</code>: it is the default runtime nearly everywhere</li>
+    <li>Today that file returns <code>Unimplemented</code> in 34 lines</li>
+    <li>A close second: a way to express CRIU options, which would unblock connected workloads</li>
+    <li class="honest">The honest half: reach and usefulness are different. Runtime support widens who can call it; option support widens what it can capture. Neither alone gives you migration</li>
+  </ul>
+  <p class="ref">check against §02 and §06</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 06 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  Mode B: evidence trail in <code>06-where-it-is-going/sources.md</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

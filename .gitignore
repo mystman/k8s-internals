@@ -1,0 +1,19 @@
+# build inputs and outputs that are not published
+.build/
+_body.html
+_body.tpl
+_f*.svg
+assets/
+build.py
+
+# rendered audio and decks — too large / not source
+*.wav
+*.m4a
+*.apkg
+
+# lab leftovers
+demos/subject-linux-*
+*.tar
+
+# macOS
+.DS_Store

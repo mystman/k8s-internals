@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Level, Not Edge</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: Level, Not Edge -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Event-Driven Machine &nbsp;·&nbsp; Chapter 01 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>Level, Not Edge</h1>
+  <p class="thesis">A burst of 200 writes to one object produced <strong>24 reconciles</strong>. The reconciler never observed 176 of the 200 intermediate states, and still converged on the correct final one. That is not a lossy optimisation; it is the contract. This chapter measures what level-triggering actually buys, finds the load at which it stops buying anything, and shows the one line of upstream source where the whole design is stated in capital letters.</p>
+  <p class="provenance">measured on go1.27.1 darwin/arm64 (Apple silicon)<br>client-go v0.37.0 &nbsp;·&nbsp; controller-runtime v0.25.0 &nbsp;·&nbsp; Kubernetes v1.37.0 baseline<br>mode A: every figure reproduces from <code>demos/</code>; source quotes carry file:line from the pinned module cache</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The word in capitals</a>
+    <a href="#s2">02 &nbsp;What 200 writes cost</a>
+    <a href="#s3">03 &nbsp;Collapse is load-dependent</a>
+    <a href="#s4">04 &nbsp;Arrival rate vs service rate</a>
+    <a href="#s5">05 &nbsp;The edge-triggered bill</a>
+    <a href="#s6">06 &nbsp;Where the rule is written</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>The word upstream wrote in capitals</h2>
+<p>Open the reconcile package in controller-runtime and read the doc comment on <code>Request</code>. Three lines in there is a word set in capitals, and it is the whole design in one sentence.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>controller-runtime v0.25.0 · pkg/reconcile/reconcile.go:62</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// Request contains the information necessary to reconcile a Kubernetes object.  This includes the
+// information to uniquely identify the object - its Name and Namespace.  <b>It does NOT contain information about
+// any specific Event or the object contents itself.</b></pre>
+  <div class="cmd">grep -n "It does NOT contain" $(go env GOMODCACHE)/sigs.k8s.io/controller-runtime@v0.25.0/pkg/reconcile/reconcile.go</div>
+</div>
+
+<p>That is a constraint. The handler that turns an event into queue work is <code>EnqueueRequestForObject</code>, and you can watch it perform the discard: it reads two fields off the event's object and drops everything else on the floor.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>controller-runtime v0.25.0 · pkg/handler/enqueue.go:50</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>func (e *TypedEnqueueRequestForObject[T]) Create(ctx context.Context, evt event.TypedCreateEvent[T], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	if isNil(evt.Object) { ... }
+
+	item := reconcile.Request{NamespacedName: types.NamespacedName{
+		<b>Name:      evt.Object.GetName(),
+		Namespace: evt.Object.GetNamespace(),</b>
+	}}
+
+	addToQueueCreate(q, evt, item)
+}</pre>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 330" role="img" aria-label="A watch event carrying the full object reaches the event handler, where the object payload is dropped; only the namespace-slash-name key continues to the workqueue and the worker, which re-reads current state from the indexer cache">
+  <defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+    <marker id="a1t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+    <marker id="a1v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="var(--key)"/></marker>
+  </defs>
+
+  <rect x="24" y="60" width="228" height="112" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="38" y="82" font-size="11" font-family="var(--mono)" fill="var(--edge)" font-weight="600">WATCH EVENT</text>
+  <text x="38" y="106" font-size="12.5" font-family="var(--mono)" fill="var(--ink)">ConfigMap default/target</text>
+  <text x="38" y="126" font-size="12.5" font-family="var(--mono)" fill="var(--ink)">data.n = 137</text>
+  <text x="38" y="146" font-size="12.5" font-family="var(--mono)" fill="var(--ink)">resourceVersion 4021</text>
+  <text x="38" y="164" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">+ full object spec &amp; status</text>
+
+  <line x1="256" y1="116" x2="322" y2="116" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+  <rect x="326" y="92" width="128" height="48" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="390" y="112" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Enqueue</text>
+  <text x="390" y="128" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">RequestForObject</text>
+
+  <line x1="512" y1="30" x2="512" y2="300" stroke="var(--edge)" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="512" y="22" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">the boundary</text>
+
+  <line x1="458" y1="104" x2="500" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="500" y1="96" x2="500" y2="112" stroke="var(--edge)" stroke-width="3"/>
+  <line x1="493" y1="97" x2="507" y2="111" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="507" y1="97" x2="493" y2="111" stroke="var(--edge)" stroke-width="2"/>
+  <text x="466" y="82" font-size="11" font-family="var(--mono)" fill="var(--edge)">object dropped</text>
+
+  <line x1="458" y1="130" x2="556" y2="130" stroke="var(--key)" stroke-width="2" marker-end="url(#a1v)"/>
+  <text x="470" y="150" font-size="11" font-family="var(--mono)" fill="var(--key)">key only</text>
+
+  <rect x="560" y="106" width="164" height="46" rx="4" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="642" y="128" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">default/target</text>
+  <text x="642" y="144" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">reconcile.Request</text>
+
+  <line x1="728" y1="129" x2="784" y2="129" stroke="var(--key)" stroke-width="2" marker-end="url(#a1v)"/>
+  <rect x="788" y="106" width="88" height="46" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="832" y="134" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">workqueue</text>
+
+  <line x1="832" y1="156" x2="832" y2="228" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+  <rect x="756" y="232" width="120" height="46" rx="4" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="816" y="260" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Reconcile</text>
+
+  <line x1="752" y1="255" x2="672" y2="255" stroke="var(--level)" stroke-width="2" marker-end="url(#a1t)"/>
+  <text x="712" y="244" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">Get(key)</text>
+  <rect x="480" y="232" width="188" height="46" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="574" y="254" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">Indexer cache</text>
+  <text x="574" y="270" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">data.n = 200 (current)</text>
+
+  <path d="M138 176 L138 292 L300 292 L300 262 L472 262" fill="none" stroke="var(--level)" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#a1t)"/>
+  <text x="24" y="306" font-size="10.5" font-family="var(--mono)" fill="var(--level)">the same delta stream updates this cache, before the handler runs (chapter 02)</text>
+</svg>
+</div>
+<figcaption><b>The object terminates at the handler; only the key crosses.</b> The event path carries a full object and is cut at the boundary. The key-only path carries two strings. What the worker eventually reconciles against is the current value in the cache, which by then may already be newer than the event that woke it.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>What 200 writes actually cost</h2>
+<p>The claim is testable without a cluster. A fake clientset, a real <code>SharedInformer</code>, a real workqueue, and one worker whose reconcile takes 20&nbsp;ms. Write to one ConfigMap 200 times, 1&nbsp;ms apart, and record which values the reconciler actually observed.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/event-collapse · 200 writes, 1 ms apart, 20 ms reconcile</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>writes issued        : 200 over 458ms
+events delivered     : 200
+keys Add()ed         : 200
+reconciles executed  : <b>24</b>
+collapse ratio       : <b>8.3x</b>
+values observed      : [1 10 19 27 36 45 54 62 71 80 89 97 106 115 124 132 141 150 159 168 176 185 194 200]
+final value in cache : <b>200</b>
+intermediate values never observed: <i>176 of 200</i></pre>
+  <div class="cmd">go run ./01-level-triggered/demos/event-collapse</div>
+</div>
+
+<p>Every event was delivered. Every key was added. The queue absorbed the difference. Note the observed list: the reconciler saw 1, then 10, then 19. It never once saw 2 through 9, and it did not need to. Each reconcile read whatever was current at the moment it ran.</p>
+
+<figure><div class="fig-box"><svg viewBox="0 0 900 244" role="img" aria-label="200 write events produced only 24 reconciles; 176 intermediate states were never observed">
+<text x="118" y="66" font-size="12" text-anchor="end" fill="var(--edge)" font-family="var(--mono)">200 writes</text>
+<line x1="120.0" y1="52" x2="120.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="123.8" y1="52" x2="123.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="127.5" y1="52" x2="127.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="131.3" y1="52" x2="131.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="135.0" y1="52" x2="135.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="138.8" y1="52" x2="138.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="142.6" y1="52" x2="142.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="146.3" y1="52" x2="146.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="150.1" y1="52" x2="150.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="153.8" y1="52" x2="153.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="157.6" y1="52" x2="157.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="161.3" y1="52" x2="161.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="165.1" y1="52" x2="165.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="168.9" y1="52" x2="168.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="172.6" y1="52" x2="172.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="176.4" y1="52" x2="176.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="180.1" y1="52" x2="180.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="183.9" y1="52" x2="183.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="187.7" y1="52" x2="187.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="191.4" y1="52" x2="191.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="195.2" y1="52" x2="195.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="198.9" y1="52" x2="198.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="202.7" y1="52" x2="202.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="206.5" y1="52" x2="206.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="210.2" y1="52" x2="210.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="214.0" y1="52" x2="214.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="217.7" y1="52" x2="217.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="221.5" y1="52" x2="221.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="225.2" y1="52" x2="225.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="229.0" y1="52" x2="229.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="232.8" y1="52" x2="232.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="236.5" y1="52" x2="236.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="240.3" y1="52" x2="240.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="244.0" y1="52" x2="244.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="247.8" y1="52" x2="247.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="251.6" y1="52" x2="251.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="255.3" y1="52" x2="255.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="259.1" y1="52" x2="259.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="262.8" y1="52" x2="262.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="266.6" y1="52" x2="266.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="270.4" y1="52" x2="270.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="274.1" y1="52" x2="274.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="277.9" y1="52" x2="277.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="281.6" y1="52" x2="281.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="285.4" y1="52" x2="285.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="289.1" y1="52" x2="289.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="292.9" y1="52" x2="292.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="296.7" y1="52" x2="296.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="300.4" y1="52" x2="300.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="304.2" y1="52" x2="304.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="307.9" y1="52" x2="307.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="311.7" y1="52" x2="311.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="315.5" y1="52" x2="315.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="319.2" y1="52" x2="319.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="323.0" y1="52" x2="323.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="326.7" y1="52" x2="326.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="330.5" y1="52" x2="330.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="334.3" y1="52" x2="334.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="338.0" y1="52" x2="338.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="341.8" y1="52" x2="341.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="345.5" y1="52" x2="345.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="349.3" y1="52" x2="349.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="353.0" y1="52" x2="353.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="356.8" y1="52" x2="356.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="360.6" y1="52" x2="360.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="364.3" y1="52" x2="364.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="368.1" y1="52" x2="368.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="371.8" y1="52" x2="371.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="375.6" y1="52" x2="375.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="379.4" y1="52" x2="379.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="383.1" y1="52" x2="383.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="386.9" y1="52" x2="386.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="390.6" y1="52" x2="390.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="394.4" y1="52" x2="394.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="398.2" y1="52" x2="398.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="401.9" y1="52" x2="401.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="405.7" y1="52" x2="405.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="409.4" y1="52" x2="409.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="413.2" y1="52" x2="413.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="416.9" y1="52" x2="416.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="420.7" y1="52" x2="420.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="424.5" y1="52" x2="424.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="428.2" y1="52" x2="428.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="432.0" y1="52" x2="432.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="435.7" y1="52" x2="435.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="439.5" y1="52" x2="439.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="443.3" y1="52" x2="443.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="447.0" y1="52" x2="447.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="450.8" y1="52" x2="450.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="454.5" y1="52" x2="454.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="458.3" y1="52" x2="458.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="462.1" y1="52" x2="462.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="465.8" y1="52" x2="465.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="469.6" y1="52" x2="469.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="473.3" y1="52" x2="473.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="477.1" y1="52" x2="477.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="480.8" y1="52" x2="480.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="484.6" y1="52" x2="484.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="488.4" y1="52" x2="488.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="492.1" y1="52" x2="492.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="495.9" y1="52" x2="495.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="499.6" y1="52" x2="499.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="503.4" y1="52" x2="503.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="507.2" y1="52" x2="507.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="510.9" y1="52" x2="510.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="514.7" y1="52" x2="514.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="518.4" y1="52" x2="518.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="522.2" y1="52" x2="522.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="525.9" y1="52" x2="525.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="529.7" y1="52" x2="529.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="533.5" y1="52" x2="533.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="537.2" y1="52" x2="537.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="541.0" y1="52" x2="541.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="544.7" y1="52" x2="544.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="548.5" y1="52" x2="548.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="552.3" y1="52" x2="552.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="556.0" y1="52" x2="556.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="559.8" y1="52" x2="559.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="563.5" y1="52" x2="563.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="567.3" y1="52" x2="567.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="571.1" y1="52" x2="571.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="574.8" y1="52" x2="574.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="578.6" y1="52" x2="578.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="582.3" y1="52" x2="582.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="586.1" y1="52" x2="586.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="589.8" y1="52" x2="589.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="593.6" y1="52" x2="593.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="597.4" y1="52" x2="597.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="601.1" y1="52" x2="601.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="604.9" y1="52" x2="604.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="608.6" y1="52" x2="608.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="612.4" y1="52" x2="612.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="616.2" y1="52" x2="616.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="619.9" y1="52" x2="619.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="623.7" y1="52" x2="623.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="627.4" y1="52" x2="627.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="631.2" y1="52" x2="631.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="635.0" y1="52" x2="635.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="638.7" y1="52" x2="638.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="642.5" y1="52" x2="642.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="646.2" y1="52" x2="646.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="650.0" y1="52" x2="650.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="653.7" y1="52" x2="653.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="657.5" y1="52" x2="657.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="661.3" y1="52" x2="661.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="665.0" y1="52" x2="665.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="668.8" y1="52" x2="668.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="672.5" y1="52" x2="672.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="676.3" y1="52" x2="676.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="680.1" y1="52" x2="680.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="683.8" y1="52" x2="683.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="687.6" y1="52" x2="687.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="691.3" y1="52" x2="691.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="695.1" y1="52" x2="695.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="698.9" y1="52" x2="698.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="702.6" y1="52" x2="702.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="706.4" y1="52" x2="706.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="710.1" y1="52" x2="710.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="713.9" y1="52" x2="713.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="717.6" y1="52" x2="717.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="721.4" y1="52" x2="721.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="725.2" y1="52" x2="725.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="728.9" y1="52" x2="728.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="732.7" y1="52" x2="732.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="736.4" y1="52" x2="736.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="740.2" y1="52" x2="740.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="744.0" y1="52" x2="744.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="747.7" y1="52" x2="747.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="751.5" y1="52" x2="751.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="755.2" y1="52" x2="755.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="759.0" y1="52" x2="759.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="762.8" y1="52" x2="762.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="766.5" y1="52" x2="766.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="770.3" y1="52" x2="770.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="774.0" y1="52" x2="774.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="777.8" y1="52" x2="777.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="781.5" y1="52" x2="781.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="785.3" y1="52" x2="785.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="789.1" y1="52" x2="789.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="792.8" y1="52" x2="792.8" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="796.6" y1="52" x2="796.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="800.3" y1="52" x2="800.3" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="804.1" y1="52" x2="804.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="807.9" y1="52" x2="807.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="811.6" y1="52" x2="811.6" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="815.4" y1="52" x2="815.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="819.1" y1="52" x2="819.1" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="822.9" y1="52" x2="822.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="826.7" y1="52" x2="826.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="830.4" y1="52" x2="830.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="834.2" y1="52" x2="834.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="837.9" y1="52" x2="837.9" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="841.7" y1="52" x2="841.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="845.4" y1="52" x2="845.4" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="849.2" y1="52" x2="849.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="853.0" y1="52" x2="853.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="856.7" y1="52" x2="856.7" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="860.5" y1="52" x2="860.5" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="864.2" y1="52" x2="864.2" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/><line x1="868.0" y1="52" x2="868.0" y2="72" stroke="var(--edge)" stroke-width="1.5" opacity=".7"/>
+<text x="118" y="172" font-size="12" text-anchor="end" fill="var(--level)" font-family="var(--mono)">24 reconciles</text>
+<line x1="120.0" y1="72" x2="120.0" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="153.8" y1="72" x2="153.8" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="187.7" y1="72" x2="187.7" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="217.7" y1="72" x2="217.7" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="251.6" y1="72" x2="251.6" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="285.4" y1="72" x2="285.4" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="319.2" y1="72" x2="319.2" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="349.3" y1="72" x2="349.3" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="383.1" y1="72" x2="383.1" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="416.9" y1="72" x2="416.9" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="450.8" y1="72" x2="450.8" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="480.8" y1="72" x2="480.8" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="514.7" y1="72" x2="514.7" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="548.5" y1="72" x2="548.5" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="582.3" y1="72" x2="582.3" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="612.4" y1="72" x2="612.4" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="646.2" y1="72" x2="646.2" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="680.1" y1="72" x2="680.1" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="713.9" y1="72" x2="713.9" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="747.7" y1="72" x2="747.7" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="777.8" y1="72" x2="777.8" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="811.6" y1="72" x2="811.6" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="845.4" y1="72" x2="845.4" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><line x1="868.0" y1="72" x2="868.0" y2="162" stroke="var(--level)" stroke-width="1" opacity=".3"/><circle cx="120.0" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 1</title></circle><circle cx="153.8" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 10</title></circle><circle cx="187.7" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 19</title></circle><circle cx="217.7" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 27</title></circle><circle cx="251.6" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 36</title></circle><circle cx="285.4" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 45</title></circle><circle cx="319.2" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 54</title></circle><circle cx="349.3" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 62</title></circle><circle cx="383.1" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 71</title></circle><circle cx="416.9" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 80</title></circle><circle cx="450.8" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 89</title></circle><circle cx="480.8" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 97</title></circle><circle cx="514.7" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 106</title></circle><circle cx="548.5" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 115</title></circle><circle cx="582.3" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 124</title></circle><circle cx="612.4" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 132</title></circle><circle cx="646.2" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 141</title></circle><circle cx="680.1" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 150</title></circle><circle cx="713.9" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 159</title></circle><circle cx="747.7" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 168</title></circle><circle cx="777.8" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 176</title></circle><circle cx="811.6" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 185</title></circle><circle cx="845.4" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 194</title></circle><circle cx="868.0" cy="168" r="4.5" fill="var(--level)"><title>reconcile observed data.n = 200</title></circle><text x="120.0" y="192" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">1</text><text x="285.4" y="192" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">45</text><text x="514.7" y="192" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">106</text><text x="747.7" y="192" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">168</text><text x="868.0" y="192" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">200</text>
+<path d="M120.0 100 L120.0 112 L153.8 112 L153.8 100" fill="none" stroke="var(--ink-3)" stroke-width="1"/>
+<text x="136.9" y="128" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">8 skipped</text>
+<text x="118" y="192" font-size="10.5" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">values seen</text>
+<text x="24" y="228" font-size="13" fill="var(--ink)" font-family="var(--mono)"><tspan font-weight="600">176 of 200</tspan> intermediate states never observed  &#183;  collapse <tspan fill="var(--level)" font-weight="600">8.3&#215;</tspan>  &#183;  final value <tspan fill="var(--level)" font-weight="600">200</tspan> reached</text>
+</svg></div><figcaption><b>Every write is a tick; every reconcile is a dot.</b> The connectors show which of the 200 writes actually produced a reconcile. Each dot read the value current at that instant, so the skipped states were skipped because they were already stale.</figcaption></figure>
+
+<div class="finding">
+  <span class="lab">Finding</span>
+  <p>The reconciler skipped <strong>88% of the states the object passed through</strong> and still finished correct. An edge-triggered controller consuming deltas would have had to process all 200, and would have been <em>wrong</em> if it processed 199 of them, because the arithmetic of "apply each delta" has no tolerance for a gap.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>Collapse is load-dependent</h2>
+<p>The obvious follow-up: is 8.3× a property of the design, or of this particular load? Sweeping the reconcile cost while holding the write burst fixed answers it, and the answer contains a crossover.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/event-collapse · 200 writes 1 ms apart, sweeping reconcile cost</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>cost      writes reconciles   collapse    skipped
+<b>0s           200      200       1.0x          0</b>
+<b>1ms          200      200       1.0x          0</b>
+5ms          200       90       2.2x        110
+10ms         200       46       4.3x        154
+20ms         200       24       8.3x        176
+50ms         200       11      18.2x        189
+100ms        200        6      33.3x        194</pre>
+  <div class="cmd">for c in 0ms 1ms 5ms 10ms 20ms 50ms 100ms; do go run ./01-level-triggered/demos/event-collapse -terse -cost=$c; done</div>
+</div>
+
+<figure><div class="fig-box"><svg viewBox="0 0 900 320" role="img" aria-label="Collapse ratio stays at 1.0x until reconcile cost exceeds the 1 millisecond write interval, then rises to 33.3x at 100ms">
+<line x1="96" y1="268.0" x2="826" y2="268.0" stroke="var(--rule)" stroke-width="1"/><text x="86" y="272.0" font-size="11" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">1&#215;</text><line x1="96" y1="206.9" x2="826" y2="206.9" stroke="var(--rule)" stroke-width="1"/><text x="86" y="210.9" font-size="11" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">10&#215;</text><line x1="96" y1="139.0" x2="826" y2="139.0" stroke="var(--rule)" stroke-width="1"/><text x="86" y="143.0" font-size="11" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">20&#215;</text><line x1="96" y1="71.2" x2="826" y2="71.2" stroke="var(--rule)" stroke-width="1"/><text x="86" y="75.2" font-size="11" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">30&#215;</text>
+<line x1="96" y1="268" x2="826" y2="268" stroke="var(--ink-3)" stroke-width="1"/>
+<line x1="278.5" y1="38" x2="278.5" y2="268" stroke="var(--edge)" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="288.5" y="50" font-size="11.5" fill="var(--edge)" font-family="var(--mono)">crossover: reconcile cost &#8805; write interval</text>
+<polyline points="96.0,268.0 217.7,268.0 339.3,259.9 461.0,245.6 582.7,218.4 704.3,151.2 826.0,48.8" fill="none" stroke="var(--level)" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="96.0" cy="268.0" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>0ms reconcile cost: 200 reconciles, 1.0x collapse</title></circle><circle cx="217.7" cy="268.0" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>1ms reconcile cost: 200 reconciles, 1.0x collapse</title></circle><circle cx="339.3" cy="259.9" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>5ms reconcile cost: 90 reconciles, 2.2x collapse</title></circle><circle cx="461.0" cy="245.6" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>10ms reconcile cost: 46 reconciles, 4.3x collapse</title></circle><circle cx="582.7" cy="218.4" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>20ms reconcile cost: 24 reconciles, 8.3x collapse</title></circle><circle cx="704.3" cy="151.2" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>50ms reconcile cost: 11 reconciles, 18.2x collapse</title></circle><circle cx="826.0" cy="48.8" r="5" fill="var(--level)" stroke="var(--panel)" stroke-width="2"><title>100ms reconcile cost: 6 reconciles, 33.3x collapse</title></circle><text x="96.0" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">0ms</text><text x="217.7" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">1ms</text><text x="339.3" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">5ms</text><text x="461.0" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">10ms</text><text x="582.7" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">20ms</text><text x="704.3" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">50ms</text><text x="826.0" y="290" font-size="11" text-anchor="middle" fill="var(--ink-3)" font-family="var(--mono)">100ms</text><text x="96.0" y="254.0" font-size="11.5" text-anchor="start" fill="var(--ink-2)" font-family="var(--mono)">1.0&#215;: no collapse</text><text x="582.7" y="204.4" font-size="11.5" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)">8.3&#215;</text><text x="826.0" y="66.8" font-size="11.5" text-anchor="end" fill="var(--ink-2)" font-family="var(--mono)">33.3&#215;</text>
+<text x="96" y="314" font-size="11" fill="var(--ink-3)" font-family="var(--mono)">simulated reconcile cost (ordinal spacing)  &#183;  200 writes, 1 ms apart, single worker</text>
+<text x="86" y="28" font-size="11" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)">collapse</text>
+</svg></div><figcaption><b>The crossover is the finding.</b> Collapse is flat at 1.0&#215; until reconcile cost reaches the 1 ms write interval, then climbs to 33.3&#215;. Deduplication is not something the queue does; it is what falling behind looks like.</figcaption></figure>
+
+<div class="finding">
+  <span class="lab">Finding: the crossover</span>
+  <p>Below the crossover there is <strong>no deduplication at all</strong>. At 0&nbsp;ms and 1&nbsp;ms reconcile cost the controller performed exactly 200 reconciles for 200 events, a 1.0× ratio, zero states skipped. A level-triggered controller under light load behaves <em>identically</em> to an edge-triggered one.</p>
+  <p>Collapse is what happens when the queue is asked to hold more than the worker can drain. The mechanism only engages when you are falling behind, which is exactly when you need it, and exactly when an edge-triggered design would be accumulating an unbounded backlog instead.</p>
+</div>
+
+<div class="note">
+  <span class="lab">Read the axis honestly</span>
+  <p>The x-axis uses ordinal spacing, not a linear or log scale: the sampled costs are 0, 1, 5, 10, 20, 50 and 100&nbsp;ms and are drawn evenly. The shape of the curve between measured points is therefore not meaningful; only the seven points are.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The queue converts an arrival rate into a service rate</h2>
+<p>If collapse depends on load, what precisely sets the reconcile count? Two more sweeps isolate it. First, hold cost and spacing fixed and vary how many writes arrive.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>fixed 20 ms cost, 1 ms spacing, varying write count</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>cost      writes reconciles   collapse    skipped
+20ms         100       13       7.7x         87
+20ms         200       24       8.3x        176
+20ms         400       48       8.3x        352
+20ms         800       91       8.8x        709</pre>
+</div>
+
+<p>Reconciles scale linearly with the write count, because at fixed spacing, more writes means a longer burst. The collapse ratio barely moves. Now hold the count fixed and change the spacing instead, which changes the burst's wall-clock duration without changing how many events occur.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>fixed 20 ms cost, 200 writes, varying inter-write gap</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>gap=0ms   20ms   200       13      15.4x        187
+gap=1ms   20ms   200       24       8.3x        176
+gap=4ms   20ms   200       58       3.4x        142
+gap=8ms   20ms   200      106       1.9x         94</pre>
+  <div class="cmd">for g in 0ms 1ms 4ms 8ms; do go run ./01-level-triggered/demos/event-collapse -terse -cost=20ms -gap=$g; done</div>
+</div>
+
+<div class="note">
+  <span class="lab">An accident worth keeping</span>
+  <p>Re-running the <code>gap=0ms</code> case in full shows <strong>198 events delivered for 200 writes</strong>: the fake clientset's watch buffer dropped two. That is a limitation of the test double, not of Kubernetes. But it is also an unplanned demonstration of the chapter's thesis: two events vanished, nothing noticed, and the controller still converged on <code>200</code>. Under an edge-triggered design those two lost deltas would have left the final state permanently wrong by exactly their contents.</p>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the governing quantity</span>
+  <p>Reconcile count tracks <strong>the wall-clock duration of the burst divided by the cost of one reconcile</strong>, not the number of events. 200 events compressed into 0&nbsp;ms produced 13 reconciles; the same 200 events spread over 8&nbsp;ms apart produced 106. The event count was identical in both runs.</p>
+  <p>That is the real service the workqueue provides: it decouples the rate at which the world changes from the rate at which your controller does work. Your controller's load is bounded by its own service rate, and an arbitrarily hostile write storm cannot raise it.</p>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 290" role="img" aria-label="Irregular arrivals enter the queue at 200 events over 458 milliseconds; the dirty set holds at most one pending entry per key; the worker emits reconciles at its own fixed service rate of one per 20 milliseconds, producing 24">
+  <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker>
+  <marker id="a4t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <text x="24" y="34" font-size="11" font-family="var(--mono)" fill="var(--edge)" font-weight="600">ARRIVALS: set by the cluster</text>
+  <text x="24" y="52" font-size="12" font-family="var(--mono)" fill="var(--ink-3)">200 events / 458 ms, irregular</text>
+  <line x1="26" y1="78" x2="26" y2="104" stroke="var(--edge)" stroke-width="2"/><line x1="40" y1="78" x2="40" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="48" y1="78" x2="48" y2="104" stroke="var(--edge)" stroke-width="2"/><line x1="76" y1="78" x2="76" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="84" y1="78" x2="84" y2="104" stroke="var(--edge)" stroke-width="2"/><line x1="90" y1="78" x2="90" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="122" y1="78" x2="122" y2="104" stroke="var(--edge)" stroke-width="2"/><line x1="130" y1="78" x2="130" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="160" y1="78" x2="160" y2="104" stroke="var(--edge)" stroke-width="2"/><line x1="168" y1="78" x2="168" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="174" y1="78" x2="174" y2="104" stroke="var(--edge)" stroke-width="2"/><line x1="206" y1="78" x2="206" y2="104" stroke="var(--edge)" stroke-width="2"/>
+  <line x1="230" y1="91" x2="300" y2="91" stroke="var(--edge)" stroke-width="2" marker-end="url(#a4)"/>
+  <text x="236" y="82" font-size="10.5" font-family="var(--mono)" fill="var(--edge)">Add(key)</text>
+
+  <rect x="308" y="52" width="212" height="180" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="414" y="76" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">workqueue</text>
+  <rect x="330" y="94" width="168" height="52" rx="4" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="414" y="115" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">dirty</text>
+  <text x="414" y="134" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">{ default/target }</text>
+  <text x="414" y="168" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">at most one entry per key,</text>
+  <text x="414" y="184" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">however many arrive</text>
+  <text x="414" y="212" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">199 arrivals absorbed here</text>
+
+  <line x1="528" y1="140" x2="598" y2="140" stroke="var(--level)" stroke-width="2" marker-end="url(#a4t)"/>
+  <text x="534" y="131" font-size="10.5" font-family="var(--mono)" fill="var(--level)">Get()</text>
+
+  <text x="606" y="34" font-size="11" font-family="var(--mono)" fill="var(--level)" font-weight="600">SERVICE: set by your reconciler</text>
+  <text x="606" y="52" font-size="12" font-family="var(--mono)" fill="var(--ink-3)">1 per 20 ms, regardless of arrivals</text>
+  <line x1="612" y1="78" x2="612" y2="104" stroke="var(--level)" stroke-width="2.5"/><line x1="646" y1="78" x2="646" y2="104" stroke="var(--level)" stroke-width="2.5"/>
+  <line x1="680" y1="78" x2="680" y2="104" stroke="var(--level)" stroke-width="2.5"/><line x1="714" y1="78" x2="714" y2="104" stroke="var(--level)" stroke-width="2.5"/>
+  <line x1="748" y1="78" x2="748" y2="104" stroke="var(--level)" stroke-width="2.5"/><line x1="782" y1="78" x2="782" y2="104" stroke="var(--level)" stroke-width="2.5"/>
+  <line x1="816" y1="78" x2="816" y2="104" stroke="var(--level)" stroke-width="2.5"/><line x1="850" y1="78" x2="850" y2="104" stroke="var(--level)" stroke-width="2.5"/>
+  <path d="M612 116 L850 116" stroke="var(--ink-3)" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="731" y="136" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">even spacing: the queue set it</text>
+  <text x="731" y="176" font-size="22" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">24</text>
+  <text x="731" y="196" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)">reconciles = 458 ms &#247; 20 ms</text>
+  <text x="731" y="216" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">independent of the 200</text>
+</svg>
+</div>
+<figcaption><b>The queue is a rate converter.</b> Arrivals are irregular and set by the cluster; departures are evenly spaced and set by your reconcile cost. The dirty set holds the difference, and because it holds <em>keys</em>, its size per object is capped at one no matter how many events arrive.</figcaption>
+</figure>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>The bill an edge-triggered design would have run up</h2>
+<p>The counterfactual is worth drawing precisely, because the losses are not a single missing feature. Queueing payloads instead of keys removes four separate properties at once, and each removal is silent.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 900 330" role="img" aria-label="Level-triggered path collapses 200 events into 24 key-based reconciles that are order-free and restart-safe; the edge-triggered path must retain all 200 deltas, apply them in order, cannot deduplicate, and loses unrecoverable state on restart">
+  <defs><marker id="a5t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="a5e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <text x="24" y="30" font-size="11" font-family="var(--mono)" fill="var(--level)" font-weight="600">LEVEL: queue holds keys</text>
+  <rect x="24" y="44" width="140" height="44" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+  <text x="94" y="70" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">200 events</text>
+  <line x1="168" y1="66" x2="216" y2="66" stroke="var(--level)" stroke-width="2" marker-end="url(#a5t)"/>
+  <text x="192" y="56" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">key</text>
+  <rect x="220" y="44" width="120" height="44" rx="4" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="280" y="70" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">1 entry</text>
+  <line x1="344" y1="66" x2="392" y2="66" stroke="var(--level)" stroke-width="2" marker-end="url(#a5t)"/>
+  <rect x="396" y="44" width="150" height="44" rx="4" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="471" y="70" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">24 reconciles</text>
+  <line x1="550" y1="66" x2="598" y2="66" stroke="var(--level)" stroke-width="2" marker-end="url(#a5t)"/>
+  <text x="602" y="62" font-size="12" font-family="var(--mono)" fill="var(--level)">reads current state</text>
+  <text x="602" y="80" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">converges on 200</text>
+
+  <text x="24" y="118" font-size="11" font-family="var(--mono)" fill="var(--level)">dedup &#10003;</text>
+  <text x="124" y="118" font-size="11" font-family="var(--mono)" fill="var(--level)">order-free &#10003;</text>
+  <text x="250" y="118" font-size="11" font-family="var(--mono)" fill="var(--level)">one worker per key &#10003;</text>
+  <text x="444" y="118" font-size="11" font-family="var(--mono)" fill="var(--level)">restart-safe &#10003;</text>
+
+  <line x1="24" y1="146" x2="876" y2="146" stroke="var(--rule)" stroke-width="1"/>
+
+  <text x="24" y="180" font-size="11" font-family="var(--mono)" fill="var(--edge)" font-weight="600">EDGE: queue holds payloads</text>
+  <rect x="24" y="194" width="140" height="44" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+  <text x="94" y="220" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">200 events</text>
+  <line x1="168" y1="216" x2="216" y2="216" stroke="var(--edge)" stroke-width="2" marker-end="url(#a5e)"/>
+  <text x="192" y="206" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">delta</text>
+  <rect x="220" y="194" width="120" height="44" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="280" y="220" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">200 entries</text>
+  <line x1="344" y1="216" x2="392" y2="216" stroke="var(--edge)" stroke-width="2" marker-end="url(#a5e)"/>
+  <rect x="396" y="194" width="150" height="44" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="471" y="220" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">200 applications</text>
+  <path d="M396 190 C440 168, 502 168, 546 190" fill="none" stroke="var(--edge)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#a5e)"/>
+  <text x="471" y="166" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">strict order now load-bearing</text>
+  <line x1="550" y1="216" x2="598" y2="216" stroke="var(--edge)" stroke-width="2" marker-end="url(#a5e)"/>
+  <text x="602" y="212" font-size="12" font-family="var(--mono)" fill="var(--edge)">state = &#931; deltas</text>
+  <text x="602" y="230" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">one gap &#8658; silently wrong</text>
+
+  <text x="24" y="268" font-size="11" font-family="var(--mono)" fill="var(--edge)">dedup &#10007; payloads differ</text>
+  <text x="212" y="268" font-size="11" font-family="var(--mono)" fill="var(--edge)">order-free &#10007;</text>
+  <text x="340" y="268" font-size="11" font-family="var(--mono)" fill="var(--edge)">two workers can race one object &#10007;</text>
+  <text x="628" y="268" font-size="11" font-family="var(--mono)" fill="var(--edge)">restart-safe &#10007;</text>
+
+  <rect x="24" y="284" width="852" height="34" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+  <text x="40" y="306" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">on restart: the API server stores <tspan font-weight="600">objects</tspan>, not the history of transitions. The missed deltas cannot be reconstructed by any query</text>
+</svg>
+</div>
+<figcaption><b>Four properties leave together.</b> The upper path's four ticks all follow from one decision: that queue entries compare equal. Make entries carry contents and they stop comparing equal, and dedup, order-independence, single-writer-per-key and crash recovery all fail at once, none of them loudly.</figcaption>
+</figure>
+
+<p>The restart row is the one that matters most in production and is hardest to test for. A key-based controller that restarts lists everything, enqueues everything, and converges. There is no equivalent recovery for a controller that consumed deltas, because the transitions it missed were never stored anywhere.</p>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>Where the rule is written down</h2>
+<p>This is not a convention that emerged from the code. It is a stated architectural principle, and the phrasing of the second sentence is what makes it binding.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/design-proposals-archive · architecture/principles.md · &ldquo;Control logic&rdquo; · retrieved 2026-09-07</span><span class="rung rung-3">rung 3 · official doc</span></div>
+  <pre>Functionality must be *level-based*, meaning the system must operate correctly
+given the desired state and the current/observed state, regardless of how many
+intermediate state updates may have been missed. <b>Edge-triggered behavior must be
+just an optimization.</b></pre>
+</div>
+
+<p>Watches are the optimisation. They are not the mechanism, and a design that cannot survive losing them is not level-based. The practical restatement in the controller-writing guide names the exact trap:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/community · contributors/devel/sig-api-machinery/controllers.md · retrieved 2026-09-07</span><span class="rung rung-3">rung 3 · official doc</span></div>
+  <pre>Level driven, not edge driven.  Just like having a shell script that isn't running
+all the time, your controller may be off for an indeterminate amount of time before
+running again.
+
+If an API object appears with a marker value of `true`, you can't count on having
+seen it turn from `false` to `true`, only that you now observe it being `true`.
+<b>Even an API watch suffers from this problem</b>, so be sure that you're not counting on
+seeing a change unless your controller is also marking the information it last made
+the decision on in the object's status.</pre>
+</div>
+
+<p>That closing clause is the escape hatch for the rare case where you genuinely need to know a transition happened: record what you last acted on in the object's own status, and compare against it. The transition becomes derivable from two levels.</p>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<p>Every link below was requested and returned HTTP 200 on 2026-09-11, except where noted.</p>
+
+<div class="links">
+  <a class="res" href="https://speakerdeck.com/thockin/edge-vs-level-triggered-logic"><span class="t"><span class="badge b-vid">slides</span>Edge vs. Level triggered logic</span><span class="m">Tim Hockin · Speaker Deck · the canonical framing, from hardware interrupts</span></a>
+  <a class="res" href="https://github.com/kubernetes/design-proposals-archive/blob/main/architecture/principles.md"><span class="t"><span class="badge b-src">primary</span>Kubernetes architecture principles</span><span class="m">design-proposals-archive · the &ldquo;must be level-based&rdquo; rule itself</span></a>
+  <a class="res" href="https://github.com/kubernetes/community/blob/master/contributors/devel/sig-api-machinery/controllers.md"><span class="t"><span class="badge b-src">primary</span>Writing Controllers</span><span class="m">kubernetes/community · the practical guideline list quoted above</span></a>
+  <a class="res" href="https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/reconcile"><span class="t"><span class="badge b-src">godoc</span>controller-runtime · pkg/reconcile</span><span class="m">pkg.go.dev · the Request doc comment in its published form</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/controller-client-go.md"><span class="t"><span class="badge b-src">primary</span>client-go controller interaction</span><span class="m">kubernetes/sample-controller · walkthrough of the canonical diagram</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/images/client-go-controller-interaction.jpeg"><span class="t"><span class="badge b-src">figure</span>The canonical client-go diagram</span><span class="m">the upstream image every blog post redraws, worth reading at source</span></a>
+  <a class="res" href="https://book.kubebuilder.io/cronjob-tutorial/controller-overview"><span class="t"><span class="badge b-book">book</span>Kubebuilder Book · What&rsquo;s in a controller?</span><span class="m">&ldquo;A reconciler takes the name of an object&rdquo;, the same rule, stated for authors</span></a>
+  <a class="res" href="https://www.oreilly.com/library/view/programming-kubernetes/9781492047094/"><span class="t"><span class="badge b-book">book</span>Programming Kubernetes</span><span class="m">Hausenblas &amp; Schimanski, O&rsquo;Reilly · ch. 1 to 3 on the controller model <em>(publisher page blocks automated requests; link not machine-verified)</em></span></a>
+  <a class="res" href="https://kubernetes.io/blog/2026/07/29/controller-runtime-cache-explained/"><span class="t"><span class="badge b-src">article</span>How the controller-runtime Cache Actually Works</span><span class="m">kubernetes.io blog · 2026-07-29 · carries an editor&rsquo;s note about a correction pass</span></a>
+  <a class="res" href="https://www.youtube.com/watch?v=bKaTT9lnLgo"><span class="t"><span class="badge b-vid">video</span>Kubernetes Controllers | Informers, Queues and Callbacks</span><span class="m">JMMTechnology · title confirmed via the YouTube oEmbed API</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> that collapse is 1.0× when reconcile cost is below the inter-arrival interval; that reconcile count tracks burst duration ÷ reconcile cost; that the final observed value equals the final written value.</li>
+<li><strong>Run-specific:</strong> every absolute number here: 24 reconciles, 8.3×, the 458&nbsp;ms burst window, and the exact observed-value list. These depend on scheduler timing and will differ on your machine and between runs on mine.</li>
+</ul>
+<h3>What this demo is not</h3>
+<p>The informer here is driven by a <strong>fake clientset</strong>, not an API server. That is deliberate (it makes the queueing behaviour observable without cluster noise), but it means the measurement covers the client-side pipeline only. Nothing here measures watch latency, etcd, or API-server-side behaviour, and the write-to-event delay is far shorter than any real cluster's.</p>
+<h3>Not verified</h3>
+<ul>
+<li>The 20&nbsp;ms reconcile cost is a <code>time.Sleep</code>, which models an I/O-bound reconciler. A CPU-bound reconciler competing for the same cores would behave differently and was not tested.</li>
+<li>Single worker throughout. <code>MaxConcurrentReconciles &gt; 1</code> changes the service rate and was not swept; the per-key serialisation guarantee that makes it safe is measured in chapter 04, not here.</li>
+<li>The <code>principles.md</code> text is quoted from the archived design proposals. Its original authorship date is not established here beyond the archive's own history.</li>
+</ul>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+<p>Say these out loud. Score yourself on how many beats you hit before reading the list.</p>
+
+<div class="drill">
+  <p class="q">Your controller is level-triggered. Under what conditions does that buy you nothing at all?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>When the worker keeps up: reconcile cost below the inter-arrival interval</li>
+    <li>Measured: 1.0× collapse, zero states skipped, at 0 ms and 1 ms cost</li>
+    <li>The dedup path never engages because the key is never dirty-and-processing at once</li>
+    <li class="honest">The honest half: it still buys crash recovery and order-independence, which are not load-dependent. Only the <em>collapse</em> is</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">A reviewer says &ldquo;we should put the changed object in the queue so Reconcile doesn&rsquo;t have to re-read it. It&rsquo;s a free optimisation.&rdquo; Respond.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Entries stop comparing equal, so deduplication silently stops</li>
+    <li>Two entries for one object can be held by two workers: the single-writer guarantee goes</li>
+    <li>Ordering becomes load-bearing; restart can no longer recover, because transitions are not stored anywhere</li>
+    <li>The read was not expensive anyway: it hits the local indexer, not the API server</li>
+    <li class="honest">The honest half: the reviewer is right that it saves a read; the answer is that the read is nearly free and the four properties are not</li>
+  </ul>
+  <p class="ref">check against §01 and §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">200 update events hit one object during a 30-second reconcile. How many reconciles follow, and what actually determines that number?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Exactly one follow-up reconcile for that key</li>
+    <li>The number is set by burst duration ÷ reconcile cost</li>
+    <li>Measured: 200 events over 0 ms gave 13 reconciles; the same 200 over a longer window gave 106</li>
+    <li class="honest">The honest half: &ldquo;one&rdquo; is the per-key answer; across many keys the queue is doing this independently per key, and total throughput is bounded by worker count</li>
+  </ul>
+  <p class="ref">check against §02 and §04</p>
+</div>
+
+<div class="drill">
+  <p class="q">Your controller must act when a field flips from false to true. Upstream says you cannot rely on seeing the transition. How do you build it?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>You cannot observe edges reliably: even a watch misses them across restarts and relists</li>
+    <li>Record what you last acted on in the object&rsquo;s own status</li>
+    <li>Derive the transition by comparing current level against that recorded level</li>
+    <li>This is the same reasoning behind <code>observedGeneration</code></li>
+    <li class="honest">The honest half: this makes the transition durable but costs you a status write, and that write generates another event, so the reconciler has to be idempotent about its own writes</li>
+  </ul>
+  <p class="ref">check against §06</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Event-Driven Machine &nbsp;·&nbsp; Chapter 01 of 05 &nbsp;·&nbsp; built 2026-09-11<br>
+  Sources and the full evidence trail: <code>01-level-triggered/demos/README.md</code><br>
+  Reproduce: <code>go run ./01-level-triggered/demos/event-collapse</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

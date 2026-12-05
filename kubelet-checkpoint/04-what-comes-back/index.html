@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>What Comes Back</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: What Comes Back -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 04 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>What Comes Back</h1>
+  <p class="thesis">An in-memory counter, an open file descriptor and a child process all survived a checkpoint and restore into a different pod: the child even kept <strong>the same PID</strong>. An established TCP connection did not merely fail to come back: it <strong>stopped the checkpoint being taken at all</strong>, with CRIU refusing and suggesting an option the Kubernetes path has no way to pass. That asymmetry (three kinds of state restored perfectly, one that blocks the operation outright) is the finding of this set.</p>
+  <p class="provenance">measured on Kubernetes v1.36.4 · CRI-O 1.36.5 · CRIU 4.2.1 · runc 1.5.1 · kernel 6.8.0-139-generic<br>each variant run twice; both runs agreed on every outcome<br>mode A: subject written in Go, one state type per variant; see <code>demos/subject</code></p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;The experiment</a>
+    <a href="#s2">02 &nbsp;The table</a>
+    <a href="#s3">03 &nbsp;What survived</a>
+    <a href="#s4">04 &nbsp;The refusal</a>
+    <a href="#s5">05 &nbsp;Why it is unfixable here</a>
+    <a href="#s6">06 &nbsp;CRIU's own list</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>The experiment</h2>
+<p>One small Go program holds four kinds of state that exist only inside a running process, each switchable independently so that a failure can be attributed to one of them. It prints a status line every second, so the whole history is visible in the container log.</p>
+<ul>
+<li><strong>Memory</strong>: a counter incremented in a local variable, written nowhere.</li>
+<li><strong>Open file descriptor</strong>: a file created, written, and held open.</li>
+<li><strong>Child process</strong>: a forked child, probed for liveness with signal 0.</li>
+<li><strong>Established TCP</strong>: a connection to a peer pod, kept open and written to.</li>
+</ul>
+<p>For each variant: run it, let it accumulate state, checkpoint via the kubelet endpoint, wrap the archive as an image, start a <em>new</em> pod from it, and read what the restored process reports.</p>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>The table</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>demos/scripts/survive-matrix.sh: run 1 of 2</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>memory       | ok  86ms | 893440 B | rss= 2844 kB | ratio=.30 | <b>RESUMED (tick 11 -> 21, 1 BOOT)</b>
+    before : tick=11 child=none fd=none tcp=none
+    after  : tick=21 child=none fd=none tcp=none
+
+memory-file  | ok  95ms | 857088 B | rss= 2808 kB | ratio=.29 | <b>RESUMED (tick 11 -> 21, 1 BOOT)</b>
+    before : tick=11 child=none fd=<b>ok(3)</b> tcp=none
+    after  : tick=21 child=none fd=<b>ok(3)</b> tcp=none
+
+memory-child | ok 104ms | 945664 B | rss= 3080 kB | ratio=.29 | <b>RESUMED (tick 11 -> 21, 1 BOOT)</b>
+    before : tick=11 child=<b>alive(12)</b> fd=none tcp=none
+    after  : tick=21 child=<b>alive(12)</b> fd=none tcp=none
+
+memory-tcp   | <i>CHECKPOINT REFUSED after 92ms</i> | rss=3260kB
+      reason: <i>Error (criu/sk-inet.c:200): inet: Connected TCP socket</i>
+    before: tick=11 child=none fd=none tcp=ok(10.244.0.26:49856)</pre>
+  <div class="cmd">bash demos/scripts/survive-matrix.sh</div>
+</div>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Runtime state</th><th>Checkpoint</th><th>Restore</th><th>Evidence</th></tr></thead>
+<tbody>
+<tr><td><strong>In-memory counter</strong></td><td>succeeds</td><td><strong>survives</strong></td><td>tick continues 11&nbsp;&rarr;&nbsp;21, exactly one boot banner</td></tr>
+<tr><td><strong>Open file descriptor</strong></td><td>succeeds</td><td><strong>survives</strong></td><td><code>fd=ok(3)</code> still writable after restore</td></tr>
+<tr><td><strong>Child process</strong></td><td>succeeds</td><td><strong>survives</strong></td><td><code>alive(12)</code>: same PID as before the checkpoint</td></tr>
+<tr><td><strong>Established TCP connection</strong></td><td><strong>refused</strong></td><td>never reached</td><td><code>criu/sk-inet.c:200</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the failure mode is the wrong shape</span>
+  <p>Intuition says a checkpoint captures what it can and drops the rest. That is not what happens. Three state types came back <em>perfectly</em>. The fourth did not degrade: it <strong>aborted the whole operation</strong>, leaving no archive at all.</p>
+  <p>So &ldquo;what does not survive a checkpoint&rdquo; is the wrong question for this state. The right one is &ldquo;what prevents a checkpoint&rdquo;, and a networked service with an open connection (which is most of them) is on that list.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>What survived, and how completely</h2>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 300" role="img" aria-label="Three kinds of runtime state cross the checkpoint and restore boundary intact: the memory counter continues, the file descriptor is still writable, and the child process returns with the same PID; the established TCP connection blocks the checkpoint before an archive is written">
+  <defs><marker id="d1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--runtime)"/></marker>
+  <marker id="d1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--archive)"/></marker></defs>
+
+  <text x="120" y="34" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)" font-weight="600">ORIGINAL POD</text>
+  <text x="760" y="34" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)" font-weight="600">RESTORED POD</text>
+  <line x1="440" y1="44" x2="440" y2="284" stroke="var(--rule)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="440" y="298" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">checkpoint &#8594; archive &#8594; restore</text>
+
+  <rect x="24" y="52" width="192" height="42" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="120" y="78" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">counter = 11</text>
+  <line x1="220" y1="73" x2="660" y2="73" stroke="var(--runtime)" stroke-width="2" marker-end="url(#d1)"/>
+  <rect x="664" y="52" width="192" height="42" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="760" y="78" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">counter = 12, 13, &#8230; 21</text>
+
+  <rect x="24" y="106" width="192" height="42" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="120" y="132" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">fd 3 open, written</text>
+  <line x1="220" y1="127" x2="660" y2="127" stroke="var(--runtime)" stroke-width="2" marker-end="url(#d1)"/>
+  <rect x="664" y="106" width="192" height="42" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="760" y="132" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">fd 3 still writable</text>
+
+  <rect x="24" y="160" width="192" height="42" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="120" y="186" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">child PID 12 alive</text>
+  <line x1="220" y1="181" x2="660" y2="181" stroke="var(--runtime)" stroke-width="2" marker-end="url(#d1)"/>
+  <rect x="664" y="160" width="192" height="42" rx="4" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="1.5"/>
+  <text x="760" y="181" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">child PID <tspan font-weight="600">12</tspan> alive</text>
+  <text x="760" y="196" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)">same number</text>
+
+  <rect x="24" y="216" width="192" height="52" rx="4" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.5"/>
+  <text x="120" y="238" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">TCP to peer:9000</text>
+  <text x="120" y="256" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">established</text>
+  <line x1="220" y1="242" x2="386" y2="242" stroke="var(--archive)" stroke-width="2"/>
+  <line x1="392" y1="228" x2="392" y2="256" stroke="var(--archive)" stroke-width="3.5"/>
+  <line x1="380" y1="229" x2="404" y2="255" stroke="var(--archive)" stroke-width="2.5"/>
+  <line x1="404" y1="229" x2="380" y2="255" stroke="var(--archive)" stroke-width="2.5"/>
+  <text x="470" y="238" font-size="11.5" font-family="var(--mono)" fill="var(--archive)" font-weight="600">no archive is written</text>
+  <text x="470" y="256" font-size="10.5" font-family="var(--mono)" fill="var(--ink-3)">the checkpoint call returns an error</text>
+</svg>
+</div>
+<figcaption><b>Three arrows cross; one stops before the boundary.</b> The child keeping PID 12 is the detail worth pausing on: CRIU restores the process tree with its original identifiers, which is why a parent&rsquo;s stored PID is still valid after the round trip.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">How resumption was judged</span>
+  <p>Not by &ldquo;the pod is Running&rdquo;. CRI-O restores the container log along with the process, so a restored container&rsquo;s log <em>begins with the original boot banner</em> and looks like a fresh start. The test used here is stricter: exactly <strong>one</strong> boot banner in the whole log, and a monotonic counter that never resets. An earlier version of this experiment got the answer wrong by reading the first log line.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The refusal, in <span class="keep-case">CRIU</span>&rsquo;s own words</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>the checkpoint response for the TCP variant</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>sockets: Searching for socket 0x15a79 family 2
+<b>Error (criu/sk-inet.c:200): inet: Connected TCP socket, consider using --tcp-established option.</b>
+Error (criu/cr-dump.c:1545): Dump files (pid: 19872) failed with -1
+Error (criu/cr-dump.c:1975): Dumping FAILED.
+
+criu failed: type DUMP errno 0
+HTTP 500</pre>
+</div>
+
+<p>CRIU is not saying this is impossible. It is saying there is a flag for it (<code>--tcp-established</code>) and that it will not proceed without being told explicitly, because freezing one end of a live connection has consequences the caller must opt into.</p>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>Why you cannot pass that flag</h2>
+<p>This is where chapter 02&rsquo;s reading pays off. The suggestion in CRIU&rsquo;s error is unreachable from Kubernetes, and the reason is structural.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 236" role="img" aria-label="Neither the CRI checkpoint request nor CRI-O's internal options struct has any field capable of carrying a CRIU flag, so the tcp-established option CRIU suggests cannot be supplied through the Kubernetes path">
+  <defs><marker id="d5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+
+  <rect x="20" y="56" width="196" height="112" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="118" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">CheckpointContainerRequest</text>
+  <text x="34" y="102" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">container_id</text>
+  <text x="34" y="122" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">location</text>
+  <text x="34" y="142" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">timeout</text>
+  <text x="34" y="160" font-size="10" font-family="var(--mono)" fill="var(--archive)">no options field</text>
+
+  <line x1="220" y1="112" x2="268" y2="112" stroke="currentColor" stroke-width="1.5" marker-end="url(#d5)"/>
+
+  <rect x="272" y="56" width="212" height="112" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="378" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">ContainerCheckpointOptions</text>
+  <text x="288" y="102" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">Keep</text>
+  <text x="288" y="122" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">KeepRunning</text>
+  <text x="288" y="142" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">TargetFile</text>
+  <text x="288" y="160" font-size="10" font-family="var(--mono)" fill="var(--archive)">no options field</text>
+
+  <line x1="488" y1="112" x2="536" y2="112" stroke="currentColor" stroke-width="1.5" marker-end="url(#d5)"/>
+
+  <rect x="540" y="56" width="212" height="112" rx="5" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="646" y="78" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)" font-weight="600">CRIU</text>
+  <text x="556" y="104" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">accepts --tcp-established</text>
+  <text x="556" y="124" font-size="10.5" font-family="var(--mono)" fill="var(--ink)">and many other flags</text>
+  <text x="556" y="150" font-size="10.5" font-family="var(--mono)" fill="var(--runtime)">capable, but never told</text>
+
+  <path d="M646 172 C646 206, 300 206, 118 174" fill="none" stroke="var(--archive)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="400" y="222" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">the flag CRIU asks for has nowhere to travel: there is no field for it at any hop</text>
+</svg>
+</div>
+<figcaption><b>The capability exists; the channel does not.</b> CRIU can checkpoint established connections. The Kubernetes path narrows the request to three fields for the forensic use case, and a consequence of that narrowing is that an entire class of workload cannot be checkpointed through the kubelet at all.</figcaption>
+</figure>
+
+<div class="finding">
+  <span class="lab">Finding: what this rules out</span>
+  <p>Any container holding an open TCP connection at the moment you call the endpoint cannot be checkpointed. That includes most database clients with a connection pool, most service meshes&rsquo; sidecars, anything with a long-poll or watch open, and, awkwardly for a forensic feature, anything mid-exfiltration over a socket.</p>
+  <p>The practical shape of this: checkpointing is reliable for compute-ish workloads that are momentarily idle on the network, and unreliable-by-construction for connected services. That is a much narrower feature than &ldquo;capture any container&rsquo;s memory&rdquo;.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2><span class="keep-case">CRIU</span>&rsquo;s own list of what it will not dump</h2>
+<p>The TCP case is one entry on a documented list. The rest is worth knowing before planning around this feature.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Category</th><th>Examples</th></tr></thead>
+<tbody>
+<tr><td><strong>Needs an explicit option</strong></td><td>External resources; <strong>file locks</strong> (<code>--file-locks</code>); invisible files; <strong>established TCP</strong> (<code>--tcp-established</code>)</td></tr>
+<tr><td><strong>Cannot be dumped</strong></td><td>Open or mapped <strong>character/block devices</strong> (virtual ones like null/zero and TUN excepted); open files from a <strong>lazily unmounted</strong> filesystem; tasks with a <strong>debugger attached</strong> (ptrace has one holder, so gdb or strace blocks a dump); tasks of another user when CRIU is non-root; <strong>sockets other than TCP, UDP, UNIX, packet and netlink</strong>; packetized (<code>O_DIRECT</code>) pipes; cork-ed UDP sockets; files passed over UNIX sockets; SysVIPC segments without an IPC namespace</td></tr>
+</tbody>
+</table>
+</div>
+<p class="sec-n" style="margin-top:-8px">source: criu.org, <em>What cannot be checkpointed</em>, retrieved 2026-09-13 &nbsp;·&nbsp; rung 3</p>
+
+<div class="note">
+  <span class="lab">The page&rsquo;s own framing</span>
+  <p>&ldquo;Note that there is no &lsquo;What cannot be restored&rsquo; article, and never will be. If something was dumped, it should be restored.&rdquo; That is exactly the asymmetry this chapter measured: the hard edge is at dump time, and once you have an archive, restoration is expected to work.</p>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<div class="links">
+  <a class="res" href="https://criu.org/What_cannot_be_checkpointed"><span class="t"><span class="badge b-src">primary</span>CRIU: What cannot be checkpointed</span><span class="m">the list in §06, from the project itself</span></a>
+  <a class="res" href="https://criu.org/TCP_connection"><span class="t"><span class="badge b-src">primary</span>CRIU: TCP connection</span><span class="m">what <code>--tcp-established</code> does and what it requires of the peer</span></a>
+  <a class="res" href="https://criu.org/CLI"><span class="t"><span class="badge b-src">primary</span>CRIU: command line reference</span><span class="m">the options the Kubernetes path cannot reach</span></a>
+  <a class="res" href="https://github.com/checkpoint-restore/criu/blob/criu-dev/criu/sk-inet.c"><span class="t"><span class="badge b-src">primary</span>CRIU: sk-inet.c</span><span class="m">the file and check that refused the dump in §04</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2023/03/10/forensic-container-analysis/"><span class="t"><span class="badge b-src">article</span>Forensic container analysis</span><span class="m">kubernetes.io · what analysis of a successful archive looks like</span></a>
+  <a class="res" href="https://www.kubernetes.io/blog/2026/01/21/introducing-checkpoint-restore-wg/"><span class="t"><span class="badge b-src">article</span>Checkpoint/Restore Working Group</span><span class="m">kubernetes.io · 2026-01-21 · several listed use cases require exactly the connected workloads this chapter cannot capture</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> all four outcomes. Both runs of the matrix agreed: three resumed, TCP refused, same CRIU error line. The child keeping its PID is a property of how CRIU restores process trees, not an accident of this run.</li>
+<li><strong>Run-specific:</strong> archive sizes (843 to 976&nbsp;KB), times (86 to 104&nbsp;ms), the specific PID and port numbers, and the tick values, which depend only on how long the script waited.</li>
+</ul>
+<h3>Design limits of this experiment</h3>
+<ul>
+<li><strong>One connection, one child, one descriptor.</strong> Nothing here tests many of each, or interactions between them.</li>
+<li><strong>The peer was inside the cluster.</strong> A connection to something outside the cluster was not tried; CRIU&rsquo;s refusal happens before any of that matters, but a successful <code>--tcp-established</code> dump would care a great deal.</li>
+<li><strong>Restore was to the same node.</strong> The child&rsquo;s PID was free to be reused there. On a different node with a different PID namespace population, PID collisions are a real restore failure mode and were not tested.</li>
+<li><strong>The file descriptor pointed at a regular file in the container&rsquo;s own filesystem.</strong> A descriptor on a mounted volume, a pipe, or a UNIX socket was not tested.</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>Whether <code>--tcp-established</code> would in fact succeed here.</strong> It cannot be passed, so the claim is only that Kubernetes cannot ask, not that CRIU would have managed it on this kernel.</li>
+<li><strong>UDP, UNIX and netlink sockets.</strong> CRIU lists them as dumpable; none were exercised.</li>
+<li><strong>The other entries in §06.</strong> Quoted from CRIU&rsquo;s documentation (rung 3), not reproduced.</li>
+</ul>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">You are asked to checkpoint a production API server pod for analysis. What do you expect to happen?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Most likely a refusal: it will have established TCP connections</li>
+    <li>CRIU stops at <code>sk-inet.c</code> and suggests <code>--tcp-established</code></li>
+    <li>No archive is produced at all; this is not partial capture</li>
+    <li>The option cannot be passed: neither the CRI request nor CRI-O&rsquo;s options struct has a field for it</li>
+    <li class="honest">The honest half: if the pod happens to have no established connection at that instant, it will succeed, so this can look intermittent, which is worse for whoever debugs it</li>
+  </ul>
+  <p class="ref">check against §04 and §05</p>
+</div>
+
+<div class="drill">
+  <p class="q">What actually came back from a successful restore, and how sure are you?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Memory: a counter continued 11 &rarr; 21 rather than resetting</li>
+    <li>Open descriptor: still writable, same number</li>
+    <li>Child process: alive, and with the <em>same PID</em></li>
+    <li>Confidence comes from one boot banner in the log plus a monotonic counter, not from pod status</li>
+    <li class="honest">The honest half: CRI-O replays the original container log, so a restored pod&rsquo;s log looks like a fresh boot. Reading the first line is how you get this wrong</li>
+  </ul>
+  <p class="ref">check against §02 and §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">Why is &ldquo;what does not survive a checkpoint&rdquo; a slightly wrong question?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The hard edge is at dump time</li>
+    <li>State that CRIU cannot capture stops the checkpoint</li>
+    <li>CRIU&rsquo;s docs say as much: if it was dumped, it should restore</li>
+    <li class="honest">The honest half: restore can still fail for environmental reasons: a scratch-based image failed to restore on this stack with a mount-mapping error. So &ldquo;dumped implies restorable&rdquo; is the design intent, not a guarantee</li>
+  </ul>
+  <p class="ref">check against §02 and §06</p>
+</div>
+
+<div class="drill">
+  <p class="q">Which workloads is this feature actually reliable for?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Compute-shaped work that is momentarily idle on the network: batch jobs, simulations, notebook kernels between requests</li>
+    <li>Not connected services: connection pools, sidecars, long-polls, watches</li>
+    <li>Also excluded: anything holding a device, anything under a debugger, anything with exotic sockets</li>
+    <li class="honest">The honest half: several of the working group&rsquo;s stated use cases (pod migration, interruption-aware scheduling) need exactly the connected workloads that the current path refuses, which is a fair read of why the work is continuing</li>
+  </ul>
+  <p class="ref">check against §05 and §06</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 04 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  Reproduce: <code>bash demos/scripts/survive-matrix.sh</code> &nbsp;·&nbsp; subject source in <code>demos/subject/</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

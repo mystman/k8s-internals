@@ -1,0 +1,41 @@
+Stage 0, task 0.D — who called the kubelet.
+
+The by-hand gate in sitting 0.2 authenticated with the node's
+/etc/kubernetes/pki/apiserver-kubelet-client certificate. The controller cannot: it runs
+as uid 65532 with a read-only root filesystem and no host mounts, so the only credential
+in its container is the projected service account token. This is the receipt that the
+kubelet saw that token and no other identity.
+
+Note the measured TTLs below. The published kubelet-checkpoint set recorded TRAP 7 — the
+first call AFTER a grant is added still 403s. This is its mirror: the first calls after a
+grant is REMOVED still succeed, for up to cacheAuthorizedTTL. An earlier attempt at this
+control created the Checkpoint immediately after the RBAC edit, got an archive, and looked
+like the grant did not matter. It took 5 minutes of waiting to be wrong about that.
+
+== the operator's ClusterRole, with nodes/checkpoint removed ==
+["nodes","pods"]
+["checkpoints"]
+["checkpoints/status"]
+
+== effective kubelet authz cache TTLs ==
+{"mode":"Webhook","webhook":{"cacheAuthorizedTTL":"5m0s","cacheUnauthorizedTTL":"30s"}}
+
+== waiting 330s for the kubelet's authorized-decision cache to expire ==
+== now create the Checkpoint ==
+== what the kubelet told the controller ==
+kubelet returned 403 Forbidden: Forbidden (user=system:serviceaccount:kube-checkpointer-system:kube-checkpointer-controller-manager, verb=create, resource=nodes, subresource(s)=[checkpoint])
+
+== status stays empty: nothing was recorded ==
+status=
+
+----- restore -----
+== restore the ClusterRole ==
+clusterrole.rbac.authorization.k8s.io/kube-checkpointer-manager-role configured
+clusterrolebinding.rbac.authorization.k8s.io/kube-checkpointer-manager-rolebinding unchanged
+["nodes","pods"]
+["nodes/checkpoint"]
+["checkpoints"]
+["checkpoints/status"]
+
+== the same object converges once the grant is back (no edit to it) ==
+status.archivePath=/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-19T23:42:01Z.tar

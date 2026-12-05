@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Event-Driven Machine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+
+<header class="masthead">
+<p class="kicker"><a href="../index.html">k8s-internals</a> &middot; topic 1 &middot; <b>6 chapters</b></p>
+<h1>The Event-Driven Machine</h1>
+<p class="thesis">The machinery underneath every Kubernetes operator: <strong>informers, listers, the workqueue, and the workers</strong>. One idea holds the set together: controllers are <strong>level-triggered, not edge-triggered</strong>. A reconcile request carries a name and a namespace and nothing else, because the event that caused it does not matter.</p>
+<p class="provenance">go1.27.1 darwin/arm64 &middot; client-go v0.37.0 &middot; controller-runtime v0.25.0 &middot; Kubernetes v1.37.0 &middot; built 2026-09-11</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="On this page">
+<div class="rail-inner">
+<p class="rail-h">Contents</p>
+<a href="#s1">The chapters</a>
+<a href="#s2">Running the demos</a>
+<a href="#s3">What execution corrected</a>
+</div>
+</nav>
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 1</p>
+<h2>The chapters</h2>
+<p>Chapter 00 is a no-code orientation that defines every term the rest of the set uses. Chapters 01 to 05 each take one part apart and measure it.</p>
+<div class="links">
+  <a class="res" href="00-orientation/index.html"><span class="t"><span class="badge b-src">ch. 00</span>The Whole Machine</span><span class="m">the four parts in pictures, no code: start here if you have not built a controller before</span></a>
+  <a class="res" href="01-level-triggered/index.html"><span class="t"><span class="badge b-src">ch. 01</span>Level, Not Edge</span><span class="m">how much work the level-triggered design actually saves, and when it saves none</span></a>
+  <a class="res" href="02-informers/index.html"><span class="t"><span class="badge b-src">ch. 02</span>The Queue That Changed</span><span class="m">inside the informer, and what changed there recently</span></a>
+  <a class="res" href="03-listers/index.html"><span class="t"><span class="badge b-src">ch. 03</span>The Cache You Read From</span><span class="m">what reads really cost, and why resync is not a safety net</span></a>
+  <a class="res" href="04-workqueue/index.html"><span class="t"><span class="badge b-src">ch. 04</span>Dirty and Processing</span><span class="m">how the queue merges duplicates and keeps workers off each other</span></a>
+  <a class="res" href="05-workers/index.html"><span class="t"><span class="badge b-src">ch. 05</span>Forget Is Not Delete</span><span class="m">the worker loop, retries, and the mistake that silently kills an object</span></a>
+</div>
+<h3>Headline findings</h3>
+<div class="tbl">
+<table>
+<thead><tr><th>Ch.</th><th>Finding</th></tr></thead>
+<tbody>
+<tr><td class="num">01</td><td>Collapse is <strong>load-dependent</strong>: 1.0&times; with zero states skipped until reconcile cost exceeds the write interval</td></tr>
+<tr><td class="num">02</td><td><strong>6 deltas in, 6 out of both</strong> FIFO implementations: the real loss is a deletion of an object the cache never knew</td></tr>
+<tr><td class="num">03</td><td>2000 Lister reads = <strong>0 API calls</strong>; resync passes the <strong>same pointer</strong> as old and new</td></tr>
+<tr><td class="num">04</td><td>100,000 adds &rarr; <code>Len()==1</code>; <strong>0</strong> same-key violations against <strong>21,940</strong> for a plain channel</td></tr>
+<tr><td class="num">05</td><td>Retry ceiling reached at failure <strong>#19</strong>, then 16m40s forever; <code>Forget</code> without <code>Done</code> stalls an object permanently</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 2</p>
+<h2>Running the demos</h2>
+<p><strong>No cluster required.</strong> One Go module at the root of this topic. Informers run against <code>k8s.io/client-go/kubernetes/fake</code>, and both FIFO types are driven directly.</p>
+<div class="ev">
+<div class="ev-head"><span>thirteen programs</span><span class="rung rung-1">rung 1 &middot; runnable</span></div>
+<pre>go run ./01-level-triggered/demos/event-collapse
+go run ./02-informers/demos/fifo-ordering
+go run ./02-informers/demos/fifo-lost-deletes
+go run ./02-informers/demos/gate-locked
+go run ./03-listers/demos/cache-vs-apiserver
+go run ./03-listers/demos/stale-cache
+go run ./03-listers/demos/resync-replay
+go run ./04-workqueue/demos/dedup
+go run -race ./04-workqueue/demos/serialize
+go run ./04-workqueue/demos/serialize -naive     <i># CONTROL - expected to FAIL</i>
+go run ./05-workers/demos/backoff
+go run ./05-workers/demos/forget-vs-done
+go run ./05-workers/demos/terminal-error</pre>
+</div>
+<p>The <code>-naive</code> control matters: a detector that reports zero violations proves nothing until you can make it fire. It reports <strong>21,940</strong>.</p>
+<p>Each chapter&rsquo;s <code>demos/README.md</code> maps demos to figures, separates durable claims from run-specific numbers, and lists the traps hit while building it.</p>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 3</p>
+<h2>What execution corrected</h2>
+<p>The research note that seeded these chapters was written from source reading. Running it changed three things, and the chapters carry the corrected version.</p>
+<div class="finding"><span class="lab">Correction 1</span><p><strong>DeltaFIFO does not drop ordinary deltas.</strong> It <em>groups</em> them per key: six in, six out. The lossy cases are narrow: a delete of an object absent from <code>knownObjects</code>, and consecutive duplicate deletions.</p></div>
+<div class="finding"><span class="lab">Correction 2</span><p><strong>The fake clientset never sets <code>resourceVersion</code>.</strong> A first-pass measurement built on comparing it was vacuously true (both sides parsed to zero) and had to be redone against the data payload.</p></div>
+<div class="finding"><span class="lab">Correction 3</span><p><strong>Read-after-write staleness is not reproducible on a fake clientset.</strong> It measured 0% across 200 trials because the in-process fake is too fast. The structural decoupling is shown deterministically instead.</p></div>
+<p>The full note, with dates and source locators, is in <a href="research-note.md"><code>research-note.md</code></a>.</p>
+</section>
+
+</main>
+</div>
+
+<footer>
+<p><a href="../index.html">&larr; k8s-internals</a> &middot; <a href="https://github.com/mystman/k8s-internals">source on GitHub</a></p>
+</footer>
+
+</div>
+<script src="../js/mode.js"></script>
+</body>
+</html>

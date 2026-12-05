@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Whole Machine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: The Whole Machine -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Event-Driven Machine &nbsp;·&nbsp; Chapter 00 &nbsp;·&nbsp; <b>start here</b></p>
+  <h1>The Whole Machine</h1>
+  <p class="thesis">Every Kubernetes operator is built from the same four parts, wired the same way, for the same reason. This page explains what each part is and why it exists, in pictures, in plain language, with no code. If you have ever written a <em>Reconcile</em> function without being sure what called it or why, start here. The five chapters that follow take each part apart and measure it; this one just shows you the shape.</p>
+  <p class="provenance">orientation chapter: <b>no new measurements</b><br>every number on this page is carried from a measured run in chapters 01 to 05, which show the workings<br>concepts current for Kubernetes v1.37 · client-go v0.37.0 · controller-runtime v0.25.0</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;What a controller is for</a>
+    <a href="#s2">02 &nbsp;The one idea</a>
+    <a href="#s3">03 &nbsp;The whole machine</a>
+    <a href="#s4">04 &nbsp;Informers</a>
+    <a href="#s5">05 &nbsp;Listers</a>
+    <a href="#s6">06 &nbsp;The workqueue</a>
+    <a href="#s7">07 &nbsp;Workers</a>
+    <a href="#s8">08 &nbsp;What each part buys</a>
+    <a href="#s9">09 &nbsp;Glossary</a>
+    <a href="#s10">10 &nbsp;Where to go next</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>What a controller is actually for</h2>
+<p>You tell Kubernetes what you want: three copies of this application, a certificate for that domain, a database of this size. That is the <strong>desired state</strong>. Separately, there is whatever is actually running right now, the <strong>actual state</strong>. The two drift apart constantly, because machines fail, people edit things, and networks break.</p>
+<p>A controller is a program with one job: notice the gap, and close it. Then keep doing that, forever. Everything else in this page exists to make that job cheap, safe and reliable.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 270" role="img" aria-label="A controller repeatedly compares the desired state, three replicas, against the actual state, two running pods, and takes action to close the gap, looping forever">
+  <defs><marker id="o1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="o1t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <rect x="24" y="56" width="228" height="104" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="138" y="44" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">DESIRED: what you asked for</text>
+  <text x="138" y="92" font-size="15" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">replicas: 3</text>
+  <circle cx="86" cy="128" r="13" fill="var(--key)" opacity=".75"/>
+  <circle cx="138" cy="128" r="13" fill="var(--key)" opacity=".75"/>
+  <circle cx="190" cy="128" r="13" fill="var(--key)" opacity=".75"/>
+
+  <rect x="628" y="56" width="228" height="104" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="742" y="44" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)" font-weight="600">ACTUAL: what is running</text>
+  <text x="742" y="92" font-size="15" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">2 pods alive</text>
+  <circle cx="690" cy="128" r="13" fill="var(--ink-3)"/>
+  <circle cx="742" cy="128" r="13" fill="var(--ink-3)"/>
+  <circle cx="794" cy="128" r="13" fill="none" stroke="var(--edge)" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="794" y="158" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">missing</text>
+
+  <rect x="318" y="70" width="244" height="76" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="440" y="98" font-size="13.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">the controller</text>
+  <text x="440" y="122" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">compare, then close the gap</text>
+
+  <line x1="256" y1="108" x2="312" y2="108" stroke="var(--key)" stroke-width="2" marker-end="url(#o1)"/>
+  <line x1="624" y1="108" x2="568" y2="108" stroke="currentColor" stroke-width="2" marker-end="url(#o1)"/>
+  <text x="284" y="98" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">reads</text>
+  <text x="596" y="98" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">reads</text>
+
+  <path d="M470 150 C470 200, 700 206, 742 172" fill="none" stroke="var(--level)" stroke-width="2.5" marker-end="url(#o1t)"/>
+  <text x="600" y="212" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">acts: start one more pod</text>
+
+  <path d="M318 128 C200 220, 120 236, 96 190" fill="none" stroke="var(--ink-3)" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#o1)"/>
+  <text x="214" y="246" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">&#8230; then check again, forever</text>
+</svg>
+</div>
+<figcaption><b>This loop is the entire job.</b> Read what was asked for, read what exists, do whatever closes the difference, repeat. A controller never finishes: it is a loop that runs for the lifetime of the cluster.</figcaption>
+</figure>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>The one idea: react to the state, not to the news</h2>
+<p>Here is the decision everything else follows from. When something changes, Kubernetes sends your controller a notification. The tempting design is to act on that notification: <em>"replicas went from 3 to 5, so start 2 more"</em>. Kubernetes does the opposite. The notification is treated as nothing more than a nudge meaning <strong>"go and look again"</strong>. Your controller then reads the current state from scratch and works out what to do from that.</p>
+<p>The two styles have names borrowed from electronics. Acting on the change itself is <strong>edge-triggered</strong>. Acting on the current value is <strong>level-triggered</strong>. Kubernetes is level-triggered, and this is written down as an architectural rule.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 320" role="img" aria-label="An edge-triggered controller acts only at the moments of change, so a missed notification leaves it permanently wrong; a level-triggered controller repeatedly reads the current value, so a missed notification costs nothing">
+  <defs><marker id="o2e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker>
+  <marker id="o2t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker></defs>
+
+  <text x="24" y="30" font-size="12" font-family="var(--mono)" fill="var(--ink-3)" font-weight="600">the value in the cluster, over time</text>
+  <path d="M150 92 H330 V56 H520 V92 H700 V56 H856" fill="none" stroke="var(--ink-2)" stroke-width="2.5"/>
+  <text x="120" y="96" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink-3)">low</text>
+  <text x="120" y="60" font-size="11" font-family="var(--mono)" text-anchor="end" fill="var(--ink-3)">high</text>
+
+  <text x="24" y="140" font-size="12" font-family="var(--mono)" fill="var(--edge)" font-weight="600">EDGE-TRIGGERED: act on the change</text>
+  <g stroke="var(--edge)" stroke-width="2">
+    <line x1="330" y1="150" x2="330" y2="180" marker-end="url(#o2e)"/>
+    <line x1="700" y1="150" x2="700" y2="180" marker-end="url(#o2e)"/>
+  </g>
+  <line x1="520" y1="150" x2="520" y2="180" stroke="var(--edge)" stroke-width="2" stroke-dasharray="4 3"/>
+  <circle cx="520" cy="166" r="13" fill="none" stroke="var(--warn)" stroke-width="2.5"/>
+  <line x1="511" y1="157" x2="529" y2="175" stroke="var(--warn)" stroke-width="2.5"/>
+  <text x="520" y="200" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--warn)">this one is lost</text>
+  <text x="330" y="200" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">acts</text>
+  <text x="700" y="200" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">acts</text>
+  <text x="24" y="162" font-size="11.5" font-family="var(--mono)" fill="var(--edge)">one missed message</text>
+  <text x="24" y="178" font-size="11.5" font-family="var(--mono)" fill="var(--edge)">and it is wrong</text>
+  <text x="24" y="194" font-size="11.5" font-family="var(--mono)" fill="var(--edge)">from here on</text>
+
+  <line x1="24" y1="234" x2="856" y2="234" stroke="var(--rule)" stroke-width="1"/>
+
+  <text x="24" y="264" font-size="12" font-family="var(--mono)" fill="var(--level)" font-weight="600">LEVEL-TRIGGERED: read the current value</text>
+  <g fill="var(--level)">
+    <circle cx="200" cy="286" r="5"/><circle cx="270" cy="286" r="5"/><circle cx="340" cy="286" r="5"/>
+    <circle cx="410" cy="286" r="5"/><circle cx="480" cy="286" r="5"/><circle cx="550" cy="286" r="5"/>
+    <circle cx="620" cy="286" r="5"/><circle cx="690" cy="286" r="5"/><circle cx="760" cy="286" r="5"/>
+    <circle cx="830" cy="286" r="5"/>
+  </g>
+  <line x1="150" y1="286" x2="856" y2="286" stroke="var(--level)" stroke-width="1.5" opacity=".45"/>
+  <text x="150" y="310" font-size="11.5" font-family="var(--mono)" fill="var(--level)">looks at what is true now, every time: a lost message just means it looks again slightly later</text>
+</svg>
+</div>
+<figcaption><b>Draw the difference and the choice is obvious.</b> The edge-triggered controller has exactly as many chances to be correct as there are arrows. Miss one and nothing later repairs it. The level-triggered one has no single critical moment, so a lost, duplicated or out-of-order message costs it nothing.</figcaption>
+</figure>
+
+<div class="finding">
+  <span class="lab">Why this matters for everything below</span>
+  <p>Because missed and duplicate messages are harmless, the machinery in the rest of this page is allowed to take shortcuts that would otherwise be dangerous: it can throw away the contents of a notification, merge a hundred notifications into one, handle them out of order, and restart from nothing after a crash. Each of those is a real optimisation that only works because of this one decision.</p>
+</div>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The whole machine, at a glance</h2>
+<p>Four parts, in a line. Read the picture left to right, then come back for the detail sections.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 430" role="img" aria-label="End to end flow: the informer watches the cluster and maintains a local cache, an event handler writes the changed object's name into the workqueue, workers take one name at a time, read current state from the cache via the lister, and act on the cluster">
+  <defs><marker id="o3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="o3t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="o3k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--key)"/></marker></defs>
+
+  <rect x="20" y="60" width="150" height="80" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="95" y="94" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the cluster</text>
+  <text x="95" y="114" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">the API server</text>
+
+  <text x="95" y="48" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">1</text>
+  <line x1="174" y1="100" x2="232" y2="100" stroke="currentColor" stroke-width="2" marker-end="url(#o3)"/>
+  <text x="203" y="90" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">changes</text>
+
+  <rect x="236" y="46" width="180" height="108" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="326" y="34" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">2 &#183; INFORMER</text>
+  <text x="326" y="76" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">watches everything</text>
+  <text x="326" y="96" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">you care about</text>
+  <text x="326" y="122" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">keeps a local copy up to date</text>
+  <text x="326" y="140" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">and announces each change</text>
+
+  <path d="M326 158 L326 206" stroke="var(--level)" stroke-width="2" marker-end="url(#o3t)"/>
+  <rect x="212" y="210" width="228" height="66" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="326" y="238" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the local copy (cache)</text>
+  <text x="326" y="258" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">read through a <tspan font-weight="600">Lister</tspan>, step 5</text>
+
+  <line x1="420" y1="82" x2="478" y2="82" stroke="var(--key)" stroke-width="2" marker-end="url(#o3k)"/>
+  <text x="449" y="72" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">name only</text>
+
+  <rect x="482" y="46" width="176" height="80" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="570" y="34" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">3 &#183; WORKQUEUE</text>
+  <text x="570" y="76" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">a to-do list of</text>
+  <text x="570" y="96" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">names to re-check</text>
+  <text x="570" y="115" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">duplicates merge automatically</text>
+
+  <line x1="662" y1="86" x2="716" y2="86" stroke="currentColor" stroke-width="2" marker-end="url(#o3)"/>
+  <rect x="720" y="46" width="140" height="80" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="2"/>
+  <text x="790" y="34" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)" font-weight="600">4 &#183; WORKERS</text>
+  <text x="790" y="78" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">take one name</text>
+  <text x="790" y="98" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">at a time</text>
+  <text x="790" y="116" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">one worker per name</text>
+
+  <path d="M790 130 L790 236 L448 236" fill="none" stroke="var(--level)" stroke-width="2" marker-end="url(#o3t)"/>
+  <text x="640" y="228" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">5 &#183; read current state from the cache, not the cluster</text>
+
+  <rect x="612" y="290" width="248" height="72" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="736" y="318" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">your Reconcile function</text>
+  <text x="736" y="340" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">compare desired vs actual, then act</text>
+  <path d="M790 130 L790 286" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#o3)" opacity=".45"/>
+
+  <path d="M612 326 L95 326 L95 144" fill="none" stroke="var(--edge)" stroke-width="2" marker-end="url(#o3)"/>
+  <text x="340" y="348" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">6 &#183; writes go straight to the cluster, never through the cache</text>
+
+  <text x="20" y="392" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">the write in step 6 causes a new change in step 1, which is how the loop keeps turning</text>
+  <text x="20" y="412" font-size="11.5" font-family="var(--mono)" fill="var(--key)">notice: between step 2 and step 3 the object itself is dropped: only its <tspan font-weight="600">name</tspan> travels onward</text>
+</svg>
+</div>
+<figcaption><b>The one detail worth noticing on a first read.</b> Between the informer and the workqueue, the changed object is thrown away and only its name continues. Everything surprising about controllers follows from that, including why your <em>Reconcile</em> function is handed a name and has to look the object up itself.</figcaption>
+</figure>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>Informers: the part that watches</h2>
+<p>An <strong>informer</strong> is the component that keeps your controller in touch with the cluster. Asking the cluster a question every time you need to know something would be far too expensive, so the informer does something smarter: it asks for everything once, then subscribes to a live feed of changes, and maintains its own copy locally.</p>
+<p>Inside, it is four smaller pieces in a line.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 300" role="img" aria-label="Inside an informer: the reflector lists everything once then watches for changes, feeding an ordered queue of changes, which updates the in-memory cache and then notifies event handlers">
+  <defs><marker id="o4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+
+  <rect x="16" y="70" width="184" height="96" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="108" y="56" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)" font-weight="600">REFLECTOR</text>
+  <text x="108" y="100" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the only part that</text>
+  <text x="108" y="118" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">talks to the cluster</text>
+  <text x="108" y="142" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">1. fetch everything once</text>
+  <text x="108" y="158" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">2. subscribe to changes</text>
+
+  <line x1="204" y1="118" x2="246" y2="118" stroke="currentColor" stroke-width="2" marker-end="url(#o4)"/>
+  <rect x="250" y="70" width="176" height="96" rx="6" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="338" y="56" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600">QUEUE OF CHANGES</text>
+  <text x="338" y="100" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">a short ordered list</text>
+  <text x="338" y="118" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">of what just happened</text>
+  <text x="338" y="142" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">added / updated / deleted</text>
+  <text x="338" y="158" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">internal: you never see this</text>
+
+  <line x1="430" y1="118" x2="472" y2="118" stroke="currentColor" stroke-width="2" marker-end="url(#o4)"/>
+  <rect x="476" y="70" width="176" height="96" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="564" y="56" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)" font-weight="600">INDEXER &#183; THE CACHE</text>
+  <text x="564" y="100" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">an in-memory copy of</text>
+  <text x="564" y="118" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">everything you watch</text>
+  <text x="564" y="142" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">updated first, before step 4</text>
+  <text x="564" y="158" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">this is what a Lister reads</text>
+
+  <line x1="656" y1="118" x2="698" y2="118" stroke="currentColor" stroke-width="2" marker-end="url(#o4)"/>
+  <rect x="702" y="70" width="162" height="96" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="783" y="56" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--key)" font-weight="600">EVENT HANDLERS</text>
+  <text x="783" y="100" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">announce the change</text>
+  <text x="783" y="118" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">to your code</text>
+  <text x="783" y="142" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">your handler writes down</text>
+  <text x="783" y="158" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">the name and stops</text>
+
+  <path d="M564 178 C564 220, 700 224, 783 180" fill="none" stroke="var(--level)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#o4)"/>
+  <text x="668" y="242" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">the cache is always updated <tspan font-weight="600">before</tspan> anyone is told</text>
+
+  <text x="16" y="278" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">that ordering is what makes it safe for the handler to forget the object and pass on only a name</text>
+</svg>
+</div>
+<figcaption><b>Four pieces, one direction.</b> The dashed arc is the guarantee that ties the design together: by the time your code is told something changed, the local copy already contains the change. So your code never needs the notification's contents: it can always just look.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">Worth knowing early</span>
+  <p>Informers are <em>shared</em>. If five controllers in the same process all watch Pods, they share one informer, one subscription and one copy in memory. This is why adding another controller to an existing operator is usually much cheaper than it sounds.</p>
+</div>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>Listers: reading without asking the cluster</h2>
+<p>A <strong>Lister</strong> is simply the read interface to that local copy. When your code asks for an object or a list of objects, the answer comes out of memory. No network request is made, nobody waits, and the cluster never learns the read happened.</p>
+<p>If you use controller-runtime you may never type the word <em>Lister</em> (the client the framework hands you does this for you), but it is the same mechanism underneath.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 250" role="img" aria-label="A read through the Lister is answered from local memory and never reaches the cluster, while the informer's single subscription is the only ongoing connection">
+  <defs><marker id="o5t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="o5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+
+  <rect x="24" y="76" width="168" height="72" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="108" y="108" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">your code asks:</text>
+  <text x="108" y="130" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">&ldquo;give me that object&rdquo;</text>
+
+  <line x1="196" y1="112" x2="268" y2="112" stroke="var(--level)" stroke-width="2.5" marker-end="url(#o5t)"/>
+  <rect x="272" y="76" width="196" height="72" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="2"/>
+  <text x="370" y="104" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the local copy</text>
+  <text x="370" y="126" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">answers from memory</text>
+
+  <line x1="472" y1="112" x2="560" y2="112" stroke="var(--level)" stroke-width="2.5" stroke-dasharray="5 4"/>
+  <line x1="566" y1="98" x2="566" y2="126" stroke="var(--warn)" stroke-width="3.5"/>
+  <line x1="554" y1="99" x2="578" y2="125" stroke="var(--warn)" stroke-width="2.5"/>
+  <line x1="578" y1="99" x2="554" y2="125" stroke="var(--warn)" stroke-width="2.5"/>
+  <text x="566" y="150" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--warn)">no request is made</text>
+
+  <rect x="672" y="76" width="184" height="72" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="764" y="112" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the cluster</text>
+  <text x="764" y="132" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">never hears about this read</text>
+
+  <path d="M370 70 C370 34, 764 34, 764 70" fill="none" stroke="currentColor" stroke-width="1.8" marker-end="url(#o5)"/>
+  <text x="567" y="28" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">the informer&#8217;s one subscription keeps the copy fresh, the only ongoing connection</text>
+
+  <rect x="24" y="182" width="832" height="46" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.2"/>
+  <text x="44" y="203" font-size="12" font-family="var(--mono)" fill="var(--ink)">Measured in chapter 03: <tspan font-weight="600">2000 reads through a Lister produced 0 requests</tspan> to the cluster.</text>
+  <text x="44" y="220" font-size="12" font-family="var(--mono)" fill="var(--ink)">The same 2000 reads sent directly produced <tspan font-weight="600">2000</tspan>. An informer costs <tspan font-weight="600">2</tspan> requests for its whole lifetime.</text>
+</svg>
+</div>
+<figcaption><b>This is why clusters survive having hundreds of controllers.</b> Almost every read a controller performs ends in its own memory. The cost of watching something is paid once, at startup, and never again.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">The price of the trick</span>
+  <p>The local copy is always <em>slightly</em> behind the cluster: changes have to travel back over the subscription before it knows. So immediately after your controller writes something, reading it back may still show the old value. This is normal and not an error. Because the controller is level-triggered, it simply gets nudged again shortly afterwards and sees the new value then.</p>
+</div>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>The workqueue: a to-do list of names</h2>
+<p>When the informer announces a change, your event handler does something that surprises most people the first time they see it: it writes down <strong>only the object's name and namespace</strong>, puts that on a queue, and throws the object itself away.</p>
+<p>That sounds wasteful. It is the single most important design decision in the whole machine, because a queue of names behaves in ways a queue of objects cannot.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 320" role="img" aria-label="Five separate change notifications for the same object all become the identical name entry, so the queue holds just one item; a queue holding full objects could not merge them because their contents differ">
+  <defs><marker id="o6k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--key)"/></marker>
+  <marker id="o6e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <text x="24" y="30" font-size="11.5" font-family="var(--mono)" fill="var(--edge)" font-weight="600">five changes to the same object, moments apart</text>
+  <g>
+    <rect x="24" y="44" width="132" height="38" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <text x="90" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">replicas 3&#8594;4</text>
+    <rect x="164" y="44" width="132" height="38" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <text x="230" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">label added</text>
+    <rect x="304" y="44" width="132" height="38" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <text x="370" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">replicas 4&#8594;5</text>
+    <rect x="444" y="44" width="132" height="38" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <text x="510" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">status updated</text>
+    <rect x="584" y="44" width="132" height="38" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <text x="650" y="68" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">replicas 5&#8594;3</text>
+  </g>
+
+  <g stroke="var(--key)" stroke-width="1.8">
+    <line x1="90" y1="88" x2="380" y2="130" marker-end="url(#o6k)"/>
+    <line x1="230" y1="88" x2="400" y2="130" marker-end="url(#o6k)"/>
+    <line x1="370" y1="88" x2="420" y2="130" marker-end="url(#o6k)"/>
+    <line x1="510" y1="88" x2="440" y2="130" marker-end="url(#o6k)"/>
+    <line x1="650" y1="88" x2="460" y2="130" marker-end="url(#o6k)"/>
+  </g>
+  <text x="700" y="118" font-size="11" font-family="var(--mono)" fill="var(--key)">each becomes the same name</text>
+
+  <rect x="330" y="136" width="192" height="54" rx="5" fill="var(--key-soft)" stroke="var(--key)" stroke-width="2"/>
+  <text x="426" y="158" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">THE QUEUE HOLDS</text>
+  <text x="426" y="178" font-size="13" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">default/my-app</text>
+
+  <text x="560" y="166" font-size="24" font-family="var(--mono)" fill="var(--key)" font-weight="600">&#215;1</text>
+  <text x="600" y="160" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">five notifications,</text>
+  <text x="600" y="176" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">one item of work</text>
+
+  <line x1="24" y1="212" x2="856" y2="212" stroke="var(--rule)" stroke-width="1"/>
+
+  <text x="24" y="238" font-size="11.5" font-family="var(--mono)" fill="var(--edge)" font-weight="600">if the queue held the objects instead</text>
+  <g>
+    <rect x="24" y="250" width="88" height="34" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <rect x="120" y="250" width="88" height="34" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <rect x="216" y="250" width="88" height="34" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <rect x="312" y="250" width="88" height="34" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+    <rect x="408" y="250" width="88" height="34" rx="4" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.2"/>
+  </g>
+  <text x="260" y="272" font-size="22" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)" font-weight="600" opacity="0"> </text>
+  <text x="520" y="272" font-size="24" font-family="var(--mono)" fill="var(--edge)" font-weight="600">&#215;5</text>
+  <text x="560" y="266" font-size="11.5" font-family="var(--mono)" fill="var(--edge)">no two are identical, so nothing can merge,</text>
+  <text x="560" y="282" font-size="11.5" font-family="var(--mono)" fill="var(--edge)">and the order they are applied in starts to matter</text>
+
+  <text x="24" y="310" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">names are interchangeable; objects are not. That is the whole reason the queue holds names.</text>
+</svg>
+</div>
+<figcaption><b>Five notifications, one piece of work.</b> Because every entry for an object is the identical name, the queue can recognise duplicates and merge them. Under load this is what stops a busy object from generating unbounded work, and it only works because a name carries no information that could be lost by merging.</figcaption>
+</figure>
+
+<div class="note">
+  <span class="lab">What the queue also does</span>
+  <p>Alongside merging duplicates, the queue makes sure <strong>no two workers ever handle the same name at the same time</strong>, and it can hold a failed item back for a while before offering it again, waiting longer after each successive failure. All three behaviours are covered in chapters 04 and 05.</p>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Workers: the part that does the work</h2>
+<p>A <strong>worker</strong> is a loop. It takes one name off the queue, looks up that object's current state in the local copy, works out what needs to change, and does it. Then it reports how that went and takes the next name. Several workers run side by side, so different objects are handled in parallel, but any single object is only ever handled by one worker at a time.</p>
+<p>The function you write as an operator author (<em>Reconcile</em>) is the middle step of this loop. Everything around it is provided.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 330" role="img" aria-label="The worker loop: take a name, read current state from the cache, compare and act, then either finish successfully, retry later with a growing delay, or give up on an unfixable error">
+  <defs><marker id="o7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="o7t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--level)"/></marker>
+  <marker id="o7e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--edge)"/></marker></defs>
+
+  <rect x="26" y="86" width="152" height="60" rx="6" fill="var(--key-soft)" stroke="var(--key)" stroke-width="1.5"/>
+  <text x="102" y="112" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">take one name</text>
+  <text x="102" y="132" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--key)">off the queue</text>
+
+  <line x1="182" y1="116" x2="228" y2="116" stroke="currentColor" stroke-width="2" marker-end="url(#o7)"/>
+  <rect x="232" y="86" width="164" height="60" rx="6" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="314" y="112" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">look it up</text>
+  <text x="314" y="132" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">in the local copy</text>
+
+  <line x1="400" y1="116" x2="446" y2="116" stroke="currentColor" stroke-width="2" marker-end="url(#o7)"/>
+  <rect x="450" y="78" width="186" height="76" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="2"/>
+  <text x="543" y="104" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)" font-weight="600">Reconcile</text>
+  <text x="543" y="124" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">compare desired vs actual,</text>
+  <text x="543" y="140" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">then act: your code</text>
+
+  <line x1="640" y1="100" x2="700" y2="66" stroke="var(--level)" stroke-width="2" marker-end="url(#o7t)"/>
+  <line x1="640" y1="122" x2="700" y2="150" stroke="var(--edge)" stroke-width="2" marker-end="url(#o7e)"/>
+  <line x1="640" y1="140" x2="700" y2="220" stroke="var(--warn)" stroke-width="2" marker-end="url(#o7e)"/>
+
+  <rect x="704" y="42" width="152" height="48" rx="5" fill="var(--level-soft)" stroke="var(--level)" stroke-width="1.5"/>
+  <text x="780" y="62" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">worked</text>
+  <text x="780" y="80" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--level)">done: wait for next nudge</text>
+
+  <rect x="704" y="126" width="152" height="48" rx="5" fill="var(--edge-soft)" stroke="var(--edge)" stroke-width="1.5"/>
+  <text x="780" y="146" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">failed</text>
+  <text x="780" y="164" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">try again, after a delay</text>
+
+  <rect x="704" y="200" width="152" height="48" rx="5" fill="var(--panel-2)" stroke="var(--warn)" stroke-width="1.5"/>
+  <text x="780" y="220" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">unfixable</text>
+  <text x="780" y="238" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--warn)">stop retrying</text>
+
+  <path d="M780 178 C780 272, 300 286, 102 152" fill="none" stroke="var(--edge)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#o7e)"/>
+  <text x="440" y="292" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--edge)">back onto the queue: each failure waits longer than the last</text>
+
+  <rect x="26" y="174" width="370" height="56" rx="5" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+  <text x="44" y="195" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">several workers run at once, so different</text>
+  <text x="44" y="212" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">objects progress in parallel, but never</text>
+  <text x="44" y="224" font-size="11" font-family="var(--mono)" fill="var(--ink)" font-weight="600"> </text>
+  <text x="44" y="226" font-size="11" font-family="var(--mono)" fill="var(--ink-2)">two workers on the same name</text>
+
+  <text x="26" y="318" font-size="11.5" font-family="var(--mono)" fill="var(--ink-3)">note there is no &ldquo;finished&rdquo; state: succeeding just means nothing is owed until the next change arrives</text>
+</svg>
+</div>
+<figcaption><b>Three ways out, and only one of them ends the story.</b> Success means the object is left alone until something changes it again. Failure means it comes back, and waits longer each time. The third exit exists for errors that retrying can never fix (a malformed request, for instance) so that one broken object does not retry forever.</figcaption>
+</figure>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>What each part actually buys you</h2>
+<p>The clearest way to understand a part is to ask what would go wrong without it.</p>
+
+<div class="tbl">
+<table>
+<thead><tr><th>Part</th><th>In one sentence</th><th>Without it</th></tr></thead>
+<tbody>
+<tr>
+  <td><strong>Informer</strong></td>
+  <td>Watches the cluster and keeps a live local copy of what you care about.</td>
+  <td>You would poll the cluster on a timer, slow to notice changes, and expensive for everyone.</td>
+</tr>
+<tr>
+  <td><strong>Lister</strong></td>
+  <td>Reads that local copy, so lookups cost nothing and never leave the process.</td>
+  <td>Every read becomes a network request; a few hundred controllers would overwhelm the cluster.</td>
+</tr>
+<tr>
+  <td><strong>Workqueue</strong></td>
+  <td>A to-do list of names that merges duplicates and hands each name to one worker at a time.</td>
+  <td>Repeated changes to one object would pile up as separate work, and two workers could fight over it.</td>
+</tr>
+<tr>
+  <td><strong>Workers</strong></td>
+  <td>The loop that takes a name, reads current state, and closes the gap, then retries sensibly on failure.</td>
+  <td>You would hand-roll concurrency, retries and backoff in every controller you write.</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<div class="finding">
+  <span class="lab">The thread running through all four</span>
+  <p>Every one of these is only safe because the controller is <strong>level-triggered</strong>. Keeping a slightly-stale local copy, merging five notifications into one, handling objects in an unpredictable order, and starting again from nothing after a restart would all be unacceptable risks in a system that acted on individual changes. In a system that always re-reads the current state, they are free.</p>
+</div>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Glossary</h2>
+<div class="tbl">
+<table>
+<thead><tr><th>Term</th><th>What it means here</th></tr></thead>
+<tbody>
+<tr><td><strong>desired state</strong></td><td>What you asked for, stored in the cluster.</td></tr>
+<tr><td><strong>actual state</strong></td><td>What is really running right now.</td></tr>
+<tr><td><strong>reconcile</strong></td><td>One pass of comparing the two and closing the gap.</td></tr>
+<tr><td><strong>level-triggered</strong></td><td>Acting on the current value, not on the change. What Kubernetes does.</td></tr>
+<tr><td><strong>edge-triggered</strong></td><td>Acting on the change itself. What Kubernetes deliberately avoids.</td></tr>
+<tr><td><strong>informer</strong></td><td>The component that watches the cluster and maintains a local copy.</td></tr>
+<tr><td><strong>reflector</strong></td><td>The part of an informer that actually holds the connection to the cluster.</td></tr>
+<tr><td><strong>indexer / cache</strong></td><td>The in-memory copy of the objects you watch.</td></tr>
+<tr><td><strong>lister</strong></td><td>The read-only way to query that copy.</td></tr>
+<tr><td><strong>event handler</strong></td><td>Your callback, run when something changes. Usually it just records a name.</td></tr>
+<tr><td><strong>workqueue</strong></td><td>The to-do list of names waiting to be reconciled.</td></tr>
+<tr><td><strong>worker</strong></td><td>A loop that pulls names off the queue and reconciles them.</td></tr>
+<tr><td><strong>resync</strong></td><td>A periodic re-announcement of everything already in the local copy. Not a refresh from the cluster. See chapter 03.</td></tr>
+<tr><td><strong>backoff</strong></td><td>Waiting longer before each successive retry of something that keeps failing.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="s10">
+<p class="sec-n">Section 10</p>
+<h2>Where to go next</h2>
+<h3>This set</h3>
+<p>Each chapter takes one part apart and measures it, so the claims on this page can be checked.</p>
+<div class="links">
+  <a class="res" href="../01-level-triggered/index.html"><span class="t"><span class="badge b-src">ch. 01</span>Level, Not Edge</span><span class="m">how much work the level-triggered design actually saves, and when it saves none</span></a>
+  <a class="res" href="../02-informers/index.html"><span class="t"><span class="badge b-src">ch. 02</span>The Queue That Changed</span><span class="m">inside the informer, and what changed there recently</span></a>
+  <a class="res" href="../03-listers/index.html"><span class="t"><span class="badge b-src">ch. 03</span>The Cache You Read From</span><span class="m">what reads really cost, and why resync is not a safety net</span></a>
+  <a class="res" href="../04-workqueue/index.html"><span class="t"><span class="badge b-src">ch. 04</span>Dirty and Processing</span><span class="m">how the queue merges duplicates and keeps workers off each other</span></a>
+  <a class="res" href="../05-workers/index.html"><span class="t"><span class="badge b-src">ch. 05</span>Forget Is Not Delete</span><span class="m">the worker loop, retries, and the mistake that silently kills an object</span></a>
+</div>
+
+<h3>Good places to start outside this set</h3>
+<p>All links checked on 2026-09-11 unless noted.</p>
+<div class="links">
+  <a class="res" href="https://speakerdeck.com/thockin/edge-vs-level-triggered-logic"><span class="t"><span class="badge b-vid">slides</span>Edge vs. Level triggered logic</span><span class="m">Tim Hockin · the clearest short explanation of section 02, from a Kubernetes co-founder</span></a>
+  <a class="res" href="https://github.com/kubernetes/sample-controller/blob/master/docs/images/client-go-controller-interaction.jpeg"><span class="t"><span class="badge b-src">figure</span>The official controller diagram</span><span class="m">the upstream picture of section 03, denser than this page, worth revisiting later</span></a>
+  <a class="res" href="https://book.kubebuilder.io/architecture"><span class="t"><span class="badge b-book">book</span>Kubebuilder Book · Architecture</span><span class="m">the same parts, named as the framework names them</span></a>
+  <a class="res" href="https://github.com/kubernetes/community/blob/master/contributors/devel/sig-api-machinery/controllers.md"><span class="t"><span class="badge b-src">primary</span>Writing Controllers</span><span class="m">the official guideline list: short, and every line is earned</span></a>
+  <a class="res" href="https://www.youtube.com/watch?v=bKaTT9lnLgo"><span class="t"><span class="badge b-vid">video</span>Kubernetes Controllers | Informers, Queues and Callbacks</span><span class="m">JMMTechnology · a walk through the same four parts</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2026/07/29/controller-runtime-cache-explained/"><span class="t"><span class="badge b-src">article</span>How the controller-runtime Cache Actually Works</span><span class="m">kubernetes.io · 2026-07-29 · the next level of detail on sections 04 to 05</span></a>
+  <a class="res" href="https://www.oreilly.com/library/view/programming-kubernetes/9781492047094/"><span class="t"><span class="badge b-book">book</span>Programming Kubernetes</span><span class="m">Hausenblas &amp; Schimanski, O&rsquo;Reilly · the standard book-length treatment <em>(publisher blocks automated checks)</em></span></a>
+</div>
+</section>
+
+<section id="s11">
+<p class="sec-n">Closing</p>
+<h2>What this page simplifies</h2>
+<p>An orientation page earns its clarity by leaving things out. These are the ones worth knowing about before you rely on the picture above:</p>
+<ul>
+<li><strong>The informer&rsquo;s internal queue is more subtle than &ldquo;a list of changes&rdquo;</strong>, and its behaviour changed meaningfully in recent Kubernetes versions, including one case where a deletion could be announced to nobody. Chapter 02.</li>
+<li><strong>&ldquo;The cache is slightly behind&rdquo; hides a real failure mode.</strong> After a restart it is empty rather than stale, and a controller that acts on an empty cache can conclude things were deleted. Chapter 03.</li>
+<li><strong>Merging duplicates is not always active.</strong> When a controller is keeping up, every notification gets its own reconcile and nothing merges at all. Chapter 01.</li>
+<li><strong>&ldquo;Retry after a delay&rdquo; has a ceiling</strong>, and reaching it means a broken object is retried only every 16 minutes 40 seconds. Chapter 05.</li>
+<li><strong>This page describes one controller.</strong> Real operators run several, sharing informers and caches, sometimes watching each other&rsquo;s objects. The shape stays the same; the bookkeeping does not.</li>
+</ul>
+
+<h3>Check yourself</h3>
+<p>If you can answer these without looking, this page has done its job.</p>
+
+<div class="drill">
+  <p class="q">Why does the event handler throw away the changed object and keep only its name?</p>
+  <p class="hits">A good answer mentions</p>
+  <ul>
+    <li>Names are identical for repeated changes, so the queue can merge them into one piece of work</li>
+    <li>The object can always be looked up again from the local copy, cheaply</li>
+    <li>It is safe because the controller re-reads current state anyway</li>
+  </ul>
+  <p class="ref">check against §03 and §06</p>
+</div>
+
+<div class="drill">
+  <p class="q">Your controller misses a notification entirely. How much trouble are you in?</p>
+  <p class="hits">A good answer mentions</p>
+  <ul>
+    <li>Very little: it reacts to current state</li>
+    <li>The next nudge for that object causes a full re-read, which repairs everything</li>
+    <li>An edge-triggered design would be permanently wrong instead</li>
+  </ul>
+  <p class="ref">check against §02</p>
+</div>
+
+<div class="drill">
+  <p class="q">You create something, immediately read it back, and it is not there. What happened?</p>
+  <p class="hits">A good answer mentions</p>
+  <ul>
+    <li>Writes go to the cluster; reads come from the local copy</li>
+    <li>The change has to travel back over the subscription before the copy knows</li>
+    <li>Nothing failed, and the controller will be nudged again shortly</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Event-Driven Machine &nbsp;·&nbsp; Chapter 00 of 05 &nbsp;·&nbsp; built 2026-09-11<br>
+  No new measurements on this page: every figure traces to a run in chapters 01 to 05.</p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>

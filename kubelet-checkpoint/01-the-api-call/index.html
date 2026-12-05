@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en" data-style="bauhaus" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One POST, One Tar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;700;900&family=JetBrains+Mono&display=swap">
+<link rel="stylesheet" href="../../css/chapter.css">
+<script>
+// Apply the saved light mode before first paint; dark is the default.
+try {
+  if (localStorage.getItem('mode') === 'light') {
+    document.documentElement.setAttribute('data-mode', 'light');
+  }
+} catch (e) {}
+</script>
+</head>
+<body>
+<!-- TITLE: One POST, One Tar -->
+<div class="wrap">
+<div class="topbar"><button class="mode-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg><span class="mode-label">light</span></button></div>
+<header class="masthead">
+  <p class="kicker">The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 01 &nbsp;·&nbsp; <b>measured, not recalled</b></p>
+  <h1>One <span class="keep-case">POST</span>, One Tar</h1>
+  <p class="thesis">The first call returns <strong>403</strong>, and the message names the exact permission you are missing. The second (after the RBAC grant and after the kubelet&rsquo;s authorization cache expires) returns <strong>200</strong> and a JSON array containing one path. At that path is a 242&nbsp;KB tar holding <strong>21 CRIU image files</strong>, a filesystem diff and the container&rsquo;s dumped spec. The container never stopped: still <code>Running</code>, <code>restartCount=0</code>, its counter still advancing.</p>
+  <p class="provenance">measured on Ubuntu 24.04.5 aarch64, kernel 6.8.0-139-generic (QEMU/HVF, 4 vCPU / 6 GiB)<br>Kubernetes v1.36.4 &nbsp;·&nbsp; CRI-O 1.36.5 &nbsp;·&nbsp; CRIU 4.2.1 &nbsp;·&nbsp; runc 1.5.1 &nbsp;·&nbsp; cgroups v2<br>mode A: single-node kubeadm cluster built for this set; see the set README to reproduce it</p>
+</header>
+
+<div class="body-grid">
+<nav class="rail" aria-label="Sections">
+  <div class="rail-inner">
+    <p class="rail-h">Contents</p>
+    <a href="#s1">01 &nbsp;No gate to enable</a>
+    <a href="#s2">02 &nbsp;The endpoint</a>
+    <a href="#s3">03 &nbsp;The 403</a>
+    <a href="#s4">04 &nbsp;The 200</a>
+    <a href="#s5">05 &nbsp;Inside the tar</a>
+    <a href="#s6">06 &nbsp;It kept running</a>
+    <a href="#s7">07 &nbsp;Further reading</a>
+    <a href="#s8">08 &nbsp;Closing note</a>
+    <a href="#s9">09 &nbsp;Spoken drills</a>
+  </div>
+</nav>
+
+<main>
+
+<section id="s1">
+<p class="sec-n">Section 01</p>
+<h2>There is no feature gate to turn on</h2>
+<p>Most write-ups on this feature begin by telling you to set <code>--feature-gates=ContainerCheckpoint=true</code>. On any currently supported cluster that instruction is obsolete.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/kubernetes@master · pkg/features/kube_features.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>// owner: @adrianreber
+// kep: https://kep.k8s.io/2008
+// Enables container Checkpoint support in the kubelet
+ContainerCheckpoint featuregate.Feature = "ContainerCheckpoint"
+...
+ContainerCheckpoint: {
+    {Version: version.MustParse("1.25"), Default: false, PreRelease: featuregate.Alpha},
+    {Version: version.MustParse("1.30"), Default: <b>true</b>,  PreRelease: featuregate.Beta},
+},</pre>
+</div>
+
+<p>Beta and on by default since <strong>1.30</strong>, with no GA entry. The kubelet will tell you its own opinion if you ask it:</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubelet /metrics on the lab node</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>kubernetes_feature_enabled{name="ContainerCheckpoint",stage="<b>BETA</b>"} <b>1</b></pre>
+</div>
+
+<div class="finding">
+  <span class="lab">Finding: the KEP is stale</span>
+  <p><code>keps/sig-node/2008-.../kep.yaml</code> records <code>stage: beta</code>, <code>latest-milestone: "v1.30"</code>, and <code>milestone.stable: "v1.33"</code>, last updated <strong>2024-02-08</strong>. Stable at 1.33 did not happen: the gate is still Beta at 1.36 and on master. When the KEP and the gate registry disagree about status, the registry is the one that ships.</p>
+</div>
+</section>
+
+<section id="s2">
+<p class="sec-n">Section 02</p>
+<h2>The endpoint</h2>
+<p>The route is registered on the kubelet&rsquo;s authenticated port, and only when the gate is on.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>kubernetes/kubernetes@master · pkg/kubelet/server/server.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>checkpointPath      = "/checkpoint/"                      <i>// line 117</i>
+
+// Only enable checkpoint API if the feature is enabled         <i>// line ~692</i>
+    s.addMetricsBucketMatcher("checkpoint")
+    ws.Path(checkpointPath).Produces(restful.MIME_JSON)
+        To(s.checkpoint).
+        Operation("checkpoint")
+
+func (s *Server) checkpoint(request *restful.Request, response *restful.Response)   <i>// line 1278</i></pre>
+</div>
+
+<p>Shape: <code>POST /checkpoint/{namespace}/{pod}/{container}</code> on port 10250. There is no body and there are no options, which matters more than it looks, and chapter 04 shows why.</p>
+</section>
+
+<section id="s3">
+<p class="sec-n">Section 03</p>
+<h2>The first call: 403, and a precise one</h2>
+<p>Calling with the API server&rsquo;s own kubelet client certificate (the most privileged credential on the node) still fails.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>first attempt, no extra RBAC</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>Forbidden (user=kube-apiserver-kubelet-client, verb=create,
+           resource=nodes, subresource(s)=[<b>checkpoint</b>])
+
+HTTP 403</pre>
+  <div class="cmd">curl -sk -X POST --cert /etc/kubernetes/pki/apiserver-kubelet-client.crt --key ... https://localhost:10250/checkpoint/default/counter/app</div>
+</div>
+
+<p>The kubelet does not decide this itself: it delegates to the API server, which evaluates RBAC against a <strong>subresource of <code>nodes</code></strong> that nothing grants by default. The error is unusually helpful: it names the user, the verb and the subresource, which is exactly the ClusterRole you need to write.</p>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 260" role="img" aria-label="The checkpoint request is authenticated by certificate at the kubelet, then authorized by a webhook call to the API server which evaluates RBAC on the nodes slash checkpoint subresource; without a matching ClusterRole the request is refused with 403">
+  <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  <marker id="a1r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--archive)"/></marker></defs>
+
+  <rect x="20" y="86" width="132" height="56" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="86" y="110" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">caller</text>
+  <text x="86" y="128" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">client cert</text>
+
+  <line x1="156" y1="114" x2="212" y2="114" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+  <text x="184" y="105" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">POST</text>
+
+  <rect x="216" y="76" width="150" height="76" rx="5" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="291" y="100" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">kubelet :10250</text>
+  <text x="291" y="118" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">1. authenticate cert</text>
+  <text x="291" y="136" font-size="10" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">2. ask the API server</text>
+
+  <line x1="370" y1="114" x2="430" y2="114" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+  <text x="400" y="105" font-size="9.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">SAR</text>
+
+  <rect x="434" y="66" width="196" height="96" rx="5" fill="var(--declared-soft)" stroke="var(--declared)" stroke-width="1.5"/>
+  <text x="532" y="90" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">API server RBAC</text>
+  <text x="532" y="112" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--declared)">resource: nodes</text>
+  <text x="532" y="130" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--declared)">subresource: checkpoint</text>
+  <text x="532" y="148" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--declared)">verb: create</text>
+
+  <line x1="634" y1="94" x2="700" y2="94" stroke="var(--archive)" stroke-width="2" marker-end="url(#a1r)"/>
+  <text x="710" y="90" font-size="11.5" font-family="var(--mono)" fill="var(--archive)" font-weight="600">403 by default</text>
+  <text x="710" y="108" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">nothing grants it</text>
+
+  <line x1="634" y1="140" x2="700" y2="140" stroke="var(--runtime)" stroke-width="2" marker-end="url(#a1)"/>
+  <text x="710" y="136" font-size="11.5" font-family="var(--mono)" fill="var(--runtime)" font-weight="600">200 with a ClusterRole</text>
+  <text x="710" y="154" font-size="10" font-family="var(--mono)" fill="var(--ink-3)">granting nodes/checkpoint</text>
+
+  <rect x="216" y="188" width="414" height="46" rx="5" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="1.2"/>
+  <text x="423" y="208" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">the kubelet caches the decision</text>
+  <text x="423" y="224" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">measured: the grant did not take effect until the cached denial expired</text>
+</svg>
+</div>
+<figcaption><b>Two systems must agree before a byte is written.</b> Authentication happens at the kubelet; authorization happens at the API server. The measured surprise is the box at the bottom: applying the ClusterRole and retrying immediately still returned 403.</figcaption>
+</figure>
+
+<div class="finding">
+  <span class="lab">Finding: the grant is not instant</span>
+  <p>After applying a ClusterRole granting <code>create</code> on <code>nodes/checkpoint</code> and binding it to <code>kube-apiserver-kubelet-client</code>, the very next call <strong>still returned 403</strong>. The kubelet caches authorization decisions, including denials. Only after waiting did the same call get through. If you are debugging this, do not conclude your RBAC is wrong from one immediate retry.</p>
+</div>
+</section>
+
+<section id="s4">
+<p class="sec-n">Section 04</p>
+<h2>The successful call</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>after the grant, once the cached denial expired</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>{"items":["<b>/var/lib/kubelet/checkpoints/checkpoint-counter_default-app-2026-09-13T17:38:36Z.tar</b>"]}
+HTTP 200
+
+$ sudo ls -lh /var/lib/kubelet/checkpoints/
+-rw------- 1 root root <b>242K</b> Sep 13 17:38 checkpoint-counter_default-app-2026-09-13T17:38:36Z.tar</pre>
+</div>
+
+<p>Three things to read off that. The response is a JSON array: the archive stays on the node and you fetch it by other means. The filename encodes pod, namespace, container and an RFC 3339 timestamp. And the mode is <strong>0600, root:root</strong>, which chapter 05 argues is the only thing standing between that file and everything the process had in memory.</p>
+</section>
+
+<section id="s5">
+<p class="sec-n">Section 05</p>
+<h2>Inside the tar</h2>
+
+<div class="ev">
+  <div class="ev-head"><span>tar tf on the archive</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre><i>top-level members</i>
+stats-dump
+dump.log
+config.dump
+spec.dump
+bind.mounts
+rootfs-diff.tar
+io.kubernetes.cri-o.LogPath
+
+<i>checkpoint/ — 21 CRIU image files</i>
+checkpoint/cgroup.img        checkpoint/ids-1.img
+checkpoint/core-1.img        checkpoint/inventory.img
+checkpoint/descriptors.json  checkpoint/ipcns-var-11.img
+checkpoint/fdinfo-2.img      checkpoint/mm-1.img
+checkpoint/files.img         checkpoint/mountpoints-13.img
+checkpoint/fs-1.img          checkpoint/netns-10.img
+                             checkpoint/pagemap-1.img   ...
+
+total entries: <b>28</b></pre>
+  <div class="cmd">sudo tar tf /var/lib/kubelet/checkpoints/checkpoint-*.tar</div>
+</div>
+
+<figure>
+<div class="fig-box">
+<svg viewBox="0 0 880 300" role="img" aria-label="The archive contains three distinct kinds of content: CRIU image files holding process memory and kernel state, a rootfs diff holding changed files, and dumped configuration describing the container">
+  <rect x="20" y="46" width="264" height="196" rx="6" fill="var(--runtime-soft)" stroke="var(--runtime)" stroke-width="2"/>
+  <text x="152" y="72" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--runtime)" font-weight="600">RUNTIME STATE</text>
+  <text x="152" y="94" font-size="11" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">checkpoint/ &#183; 21 files</text>
+  <text x="40" y="122" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">pages-*.img: memory contents</text>
+  <text x="40" y="142" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">core-1.img: registers, threads</text>
+  <text x="40" y="162" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">files.img: open descriptors</text>
+  <text x="40" y="182" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">netns-*.img: network namespace</text>
+  <text x="40" y="202" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">mm-1.img: address space map</text>
+  <text x="40" y="226" font-size="10.5" font-family="var(--mono)" fill="var(--runtime)">this is the part nothing else can capture</text>
+
+  <rect x="300" y="46" width="264" height="112" rx="6" fill="var(--archive-soft)" stroke="var(--archive)" stroke-width="2"/>
+  <text x="432" y="72" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)" font-weight="600">FILESYSTEM DELTA</text>
+  <text x="320" y="100" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">rootfs-diff.tar</text>
+  <text x="320" y="120" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">files changed since the image</text>
+  <text x="320" y="140" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">bind.mounts: what was mounted</text>
+
+  <rect x="300" y="170" width="264" height="72" rx="6" fill="var(--declared-soft)" stroke="var(--declared)" stroke-width="2"/>
+  <text x="432" y="196" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--declared)" font-weight="600">DECLARED CONFIG</text>
+  <text x="320" y="218" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">spec.dump, config.dump</text>
+  <text x="320" y="236" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">the OCI spec, incl. env vars</text>
+
+  <rect x="580" y="46" width="280" height="112" rx="6" fill="var(--panel-2)" stroke="currentColor" stroke-width="1.5"/>
+  <text x="720" y="72" font-size="12" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-2)" font-weight="600">PROVENANCE</text>
+  <text x="600" y="100" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">dump.log: what CRIU did</text>
+  <text x="600" y="120" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">stats-dump: timings</text>
+  <text x="600" y="140" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">io.kubernetes.cri-o.LogPath</text>
+
+  <rect x="580" y="170" width="280" height="72" rx="6" fill="var(--panel)" stroke="var(--archive)" stroke-width="1.5"/>
+  <text x="720" y="194" font-size="11.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink)">242 KB total, mode 0600</text>
+  <text x="720" y="214" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--archive)">root:root on the node</text>
+  <text x="720" y="232" font-size="10.5" font-family="var(--mono)" text-anchor="middle" fill="var(--ink-3)">28 entries, one file</text>
+
+  <text x="20" y="272" font-size="11.5" font-family="var(--mono)" fill="var(--ink)">the container log is restored too, which is why a restored pod appears to remember what it printed before the checkpoint</text>
+  <text x="20" y="290" font-size="11" font-family="var(--mono)" fill="var(--ink-3)">that detail caused a false reading during this work; see chapter 04&#8217;s closing note</text>
+</svg>
+</div>
+<figcaption><b>Three kinds of content in one file.</b> The runtime-state column is the reason this feature exists: no backup or snapshot produces it. The declared-config box is worth remembering for chapter 05: the dumped OCI spec includes the container&rsquo;s environment.</figcaption>
+</figure>
+</section>
+
+<section id="s6">
+<p class="sec-n">Section 06</p>
+<h2>The container never stopped</h2>
+<p>The most common assumption about checkpointing is that it stops the thing it captures. On this path it does not, and that is not configuration: it is written into the code.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>cri-o@main · server/container_checkpoint.go</span><span class="rung rung-2">rung 2 · read the source</span></div>
+  <pre>opts := &amp;lib.ContainerCheckpointOptions{
+	TargetFile: req.GetLocation(),
+	<b>// For the forensic container checkpointing use case we
+	// keep the container running after checkpointing it.
+	KeepRunning: true,</b>
+}</pre>
+</div>
+
+<p><code>KeepRunning</code> is hardcoded, and the CRI message has no field that could carry it (chapter 02). Through the kubelet API you cannot ask for a destructive checkpoint.</p>
+
+<div class="ev">
+  <div class="ev-head"><span>immediately after a successful checkpoint</span><span class="rung rung-1">rung 1 · measured</span></div>
+  <pre>Running restarts=<b>0</b> started=2026-09-13T17:38:28Z
+counter value now: <b>21</b>      <i>(still advancing)</i></pre>
+</div>
+
+<div class="note">
+  <span class="lab">What &ldquo;non-destructive&rdquo; does not mean</span>
+  <p>The process is still <em>frozen</em> while the dump runs: it is stopped, copied, and thawed. Chapter 03 measures that pause: 97&nbsp;ms for a small container, 554&nbsp;ms for one holding 256&nbsp;MiB. For a latency-sensitive workload that pause is real, even though no restart is recorded.</p>
+</div>
+</section>
+
+<section id="s7">
+<p class="sec-n">Section 07</p>
+<h2>Further reading</h2>
+<div class="links">
+  <a class="res" href="https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/2008-forensic-container-checkpointing"><span class="t"><span class="badge b-src">KEP</span>KEP-2008: Forensic Container Checkpointing</span><span class="m">the proposal; note its milestone fields are stale (see §01)</span></a>
+  <a class="res" href="https://kubernetes.io/blog/2022/12/05/forensic-container-checkpointing-alpha/"><span class="t"><span class="badge b-src">article</span>Forensic Container Checkpointing in Kubernetes</span><span class="m">kubernetes.io · 2022-12-05 · alpha-era; the gate instructions no longer apply</span></a>
+  <a class="res" href="https://kubernetes.io/docs/reference/node/kubelet-checkpoint-api/"><span class="t"><span class="badge b-src">docs</span>Kubelet Checkpoint API reference</span><span class="m">kubernetes.io · the endpoint&rsquo;s reference page</span></a>
+  <a class="res" href="https://github.com/kubernetes/kubernetes/blob/master/pkg/kubelet/server/server.go"><span class="t"><span class="badge b-src">primary</span>kubelet server.go</span><span class="m">the route registration and handler quoted in §02</span></a>
+  <a class="res" href="https://kubernetes.io/docs/reference/access-authn-authz/rbac/"><span class="t"><span class="badge b-src">docs</span>RBAC reference</span><span class="m">for writing the ClusterRole in §03</span></a>
+  <a class="res" href="https://criu.org/Images"><span class="t"><span class="badge b-src">primary</span>CRIU image files</span><span class="m">what each .img in §05 contains</span></a>
+</div>
+</section>
+
+<section id="s8">
+<p class="sec-n">Section 08</p>
+<h2>Closing note: what varies, and what was not verified</h2>
+<h3>Durable versus run-specific</h3>
+<ul>
+<li><strong>Durable:</strong> the 403 and its exact wording; that a ClusterRole on <code>nodes/checkpoint</code> is required; that the response is a JSON array of paths; mode 0600 root:root; the archive member layout; <code>KeepRunning</code> being hardcoded.</li>
+<li><strong>Run-specific:</strong> the 242&nbsp;KB size, the 21-file count (CRIU emits per-process and per-namespace images, so it varies with the workload), the timestamp in the filename, and the counter value.</li>
+</ul>
+<h3>Not verified</h3>
+<ul>
+<li><strong>Other authentication paths.</strong> Everything here used the API server&rsquo;s kubelet client certificate from the node. A ServiceAccount token, or a call from off-node, was not tested.</li>
+<li><strong>The exact cache TTL.</strong> The denial clearly expired; the kubelet&rsquo;s authorization-cache flags were not read back from the running process, so no duration is claimed.</li>
+<li><strong>containerd.</strong> Not tested here at all: chapter 02 shows from source why it cannot serve this call.</li>
+<li><strong>Multi-container pods and init containers.</strong> Only single-container pods were checkpointed.</li>
+</ul>
+</section>
+
+<section id="s9">
+<p class="sec-n">Section 09</p>
+<h2>Spoken drills</h2>
+
+<div class="drill">
+  <p class="q">A colleague says the checkpoint API needs a feature gate enabled. Is that right?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>Not on anything current: <code>ContainerCheckpoint</code> is Beta and default-on since <strong>1.30</strong></li>
+    <li>It was alpha and off from 1.25 to 1.29, which is what older posts describe</li>
+    <li>The kubelet publishes the answer as a metric you can just read</li>
+    <li class="honest">The honest half: it is still <em>Beta</em> at 1.36 despite the KEP targeting stable at 1.33, so it is on, but it is not a stability guarantee</li>
+  </ul>
+  <p class="ref">check against §01</p>
+</div>
+
+<div class="drill">
+  <p class="q">You get a 403 from the checkpoint endpoint using a cluster-admin-equivalent certificate. Walk through why.</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>The kubelet authenticates locally but delegates authorization to the API server</li>
+    <li>It needs <code>create</code> on the <code>nodes/checkpoint</code> subresource, which no default role grants</li>
+    <li>The error message names user, verb and subresource: it is the ClusterRole spec</li>
+    <li class="honest">The honest half: after granting it, the next call can still 403 because the kubelet caches the denial (measured here). Retrying once and concluding the RBAC is wrong is the trap</li>
+  </ul>
+  <p class="ref">check against §03</p>
+</div>
+
+<div class="drill">
+  <p class="q">Does taking a checkpoint disturb the running workload?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>It does not stop or restart it: CRI-O hardcodes <code>KeepRunning: true</code> for the forensic use case</li>
+    <li>Measured: <code>Running</code>, <code>restartCount=0</code>, counter still advancing afterwards</li>
+    <li>You could not request otherwise anyway; the CRI message has no such field</li>
+    <li class="honest">The honest half: it <em>is</em> frozen for the duration of the dump: ~97 ms small, ~554 ms at 256 MiB. Non-destructive is not the same as non-disruptive</li>
+  </ul>
+  <p class="ref">check against §06</p>
+</div>
+
+<div class="drill">
+  <p class="q">Someone hands you a checkpoint tar and asks what they can learn from it. What is in there?</p>
+  <p class="hits">A strong answer hits</p>
+  <ul>
+    <li>CRIU images: memory pages, registers, open descriptors, namespaces</li>
+    <li>A rootfs diff: files the container changed since its image</li>
+    <li>The dumped OCI spec and config, including the container&rsquo;s environment</li>
+    <li>The container&rsquo;s log path, so the prior log travels with it</li>
+    <li class="honest">The honest half: that combination means the file is as sensitive as a core dump plus the pod&rsquo;s env: chapter 05 recovers a Secret from one</li>
+  </ul>
+  <p class="ref">check against §05</p>
+</div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>The Kubelet Checkpoint API &nbsp;·&nbsp; Chapter 01 of 06 &nbsp;·&nbsp; built 2026-09-13<br>
+  Evidence trail: <code>demos/README.md</code> &nbsp;·&nbsp; Reproduce: <code>demos/scripts/checkpoint-once.sh</code></p>
+</footer>
+</div>
+
+<script src="../../js/mode.js"></script>
+</body>
+</html>
