@@ -36,6 +36,7 @@ and includes undoing the assistant's own mistakes.
   shows raw markup. Link accordingly: chapters to Pages with a trailing slash, demos and
   scripts to github.com.
 - Keep `.nojekyll` at the repository root.
+- `sitemap.xml` lists every published chapter page and topic index, with the date of its last change in `lastmod`. A new chapter is added to it in the same commit. A set that the root `index.html` does not link yet stays out of it.
 - Raw command output belongs in `demos/output/` with a `.cmd` file beside it. Pages quote
   those files, never a session transcript.
 
