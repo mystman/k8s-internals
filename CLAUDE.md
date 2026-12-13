@@ -37,6 +37,7 @@ and includes undoing the assistant's own mistakes.
   scripts to github.com.
 - Keep `.nojekyll` at the repository root.
 - `sitemap.xml` lists every published chapter page and topic index, with the date of its last change in `lastmod`. A new chapter is added to it in the same commit. A set that the root `index.html` does not link yet stays out of it.
+- `llms.txt` (served at `/k8s-internals/llms.txt`, llmstxt.org format) lists the topic indexes and chapter pages that `sitemap.xml` lists, each with its title and its `description`. A new chapter is added to it in the same commit.
 - Raw command output belongs in `demos/output/` with a `.cmd` file beside it. Pages quote
   those files, never a session transcript.
 

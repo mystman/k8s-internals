@@ -1,0 +1,34 @@
+# k8s-internals
+
+> Two subsystems taken apart chapter by chapter. Every claim carries a label saying how it was established (executed, read from source, documented, or explicitly unverified), so a measurement is never mistaken for a recollection.
+
+Each chapter states in its header how it was established ("measured on ..." or "verified against ..."). Chapter 00 of each set is an orientation page without code.
+
+## The Event-Driven Machine
+
+The machinery underneath every Kubernetes operator: informers, listers, the workqueue, and the workers. One idea holds the set together: controllers are level-triggered, not edge-triggered.
+
+- [The Event-Driven Machine: overview](https://mystman.github.io/k8s-internals/controller-runtime-events/): the set's index page
+- [00 The Whole Machine](https://mystman.github.io/k8s-internals/controller-runtime-events/00-orientation/): Every Kubernetes operator is built from the same four parts, wired the same way, for the same reason. This page explains what each part is and why it exists, in pictures, in plain language, with no code.
+- [01 Level, Not Edge](https://mystman.github.io/k8s-internals/controller-runtime-events/01-level-triggered/): A burst of 200 writes to one object produced 24 reconciles. The reconciler never observed 176 of the 200 intermediate states, and still converged on the correct final one.
+- [02 The Queue That Changed](https://mystman.github.io/k8s-internals/controller-runtime-events/02-informers/): Driving a DeltaFIFO and a RealFIFO with the identical six-event sequence, both emit six deltas, so the popular claim that RealFIFO “stopped deduplicating” is wrong about ordinary traffic.
+- [03 The Cache You Read From](https://mystman.github.io/k8s-internals/controller-runtime-events/03-listers/): Two thousand Lister reads cost zero API calls; the same two thousand reads through the typed client cost two thousand. That is the trade the Lister exists to make, and the price is paid in the other direction: the ten-hour resync everyone treats as a safety net never contacts the API server at all.
+- [04 Dirty and Processing](https://mystman.github.io/k8s-internals/controller-runtime-events/04-workqueue/): One hundred thousand Add calls for the same key leave the queue at Len() == 1. Two hundred more arriving while a worker holds that key leave it at Len() == 0: they are absorbed, invisibly, and become exactly one reconcile the moment Done is called.
+- [05 Forget Is Not Delete](https://mystman.github.io/k8s-internals/controller-runtime-events/05-workers/): Call Forget and skip Done, and the object stops reconciling permanently, measured here as 100 further change events producing a queue length of zero and a Get that never returns.
+
+## The Kubelet Checkpoint API
+
+A checkpoint captures runtime state (process memory, file descriptors, child processes), where a backup captures declared state.
+
+- [The Kubelet Checkpoint API: overview](https://mystman.github.io/k8s-internals/kubelet-checkpoint/): the set's index page
+- [00 Three Layers of State](https://mystman.github.io/k8s-internals/kubelet-checkpoint/00-orientation/): A backup captures what you declared. A volume snapshot captures what you stored.
+- [01 One POST, One Tar](https://mystman.github.io/k8s-internals/kubelet-checkpoint/01-the-api-call/): The first call returns 403, and the message names the exact permission you are missing. The second (after the RBAC grant and after the kubelet’s authorization cache expires) returns 200 and a JSON array containing one path.
+- [02 Only One Runtime](https://mystman.github.io/k8s-internals/kubelet-checkpoint/02-the-runtime-path/): containerd’s implementation of the checkpoint CRI call is 34 lines long and returns Unimplemented. That single fact rules out kind, and every containerd-based cluster, from this feature entirely.
+- [03 The Missing Verb](https://mystman.github.io/k8s-internals/kubelet-checkpoint/03-the-missing-verb/): The word restore appears zero times in the kubelet’s HTTP server, not in 1.36, not on master. There is no endpoint, no verb, nothing to call.
+- [04 What Comes Back](https://mystman.github.io/k8s-internals/kubelet-checkpoint/04-what-comes-back/): An in-memory counter, an open file descriptor and a child process all survived a checkpoint and restore into a different pod: the child even kept the same PID.
+- [05 The Archive Is Memory](https://mystman.github.io/k8s-internals/kubelet-checkpoint/05-the-archive-is-memory/): A value delivered to a pod through a Kubernetes Secret appeared zero times in the container’s logs and zero times in its pod spec.
+- [06 Where It Is Going](https://mystman.github.io/k8s-internals/kubelet-checkpoint/06-where-it-is-going/): KEP-2008 targeted stable at v1.33 and was last updated in February 2024. At v1.36 it is still Beta.
+
+## Source
+
+- [Repository](https://github.com/mystman/k8s-internals): chapters, demos, lab provisioning, research notes
